@@ -42,7 +42,6 @@ jobs:
           cache: npm
       - run: npm ci          # devDependency: wrangler (owns the upload format + schedule)
       - run: node --test tests/*.test.mjs
-      - run: python3 scripts/mail_outreach.py --selftest   # v2.0.0: quotes, one voice, unsubscribe, bounces
       - run: pip install -q pillow==11.3.0 && python3 -m unittest discover -s scripts/cards   # v2.4.0: per-post cards
 
       - name: deploy worker to Cloudflare
@@ -57,7 +56,6 @@ jobs:
           WHOP_CHECKOUT_URL_MONTHLY: ${{ secrets.WHOP_CHECKOUT_URL_MONTHLY }}
           WHOP_PLANS_JSON: ${{ secrets.WHOP_PLANS_JSON }}
           PLATFORM_PAY_DETAILS: ${{ secrets.PLATFORM_PAY_DETAILS }}
-          POSTAL_ADDRESS: ${{ secrets.POSTAL_ADDRESS }}
           MAILBOXES: ${{ vars.MAILBOXES }}
           WORKER_NAME: tapstall
         run: |

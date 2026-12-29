@@ -15,17 +15,12 @@
  */
 
 import {
-  runDiscovery, discoveryPlan, discoverySummary, TARGET_SEGMENTS, SEGMENT_KEYS,
-  DIRECTORY_SITES, searchProvider,
-} from './discover.js';
-import {
   railCatalogue, railFor, allocateCents, paymentEvent, appendPaymentEvent, hasPaymentEvent,
   settlement, settlementCsv, vettingPlan, refundTransition, retentionUntil,
   collectInvoiceDraft, collectSettlement, verifyWebhook, payDocKey, PAY_EVENTS, COLLECT_PROVIDERS,
 } from './rail.js';
 import {
-  mailSend, mailDeliver, mailDrain, mailArmed, mailLanes, mailStatus, mailResume, mailRoom, mxOk,
-  v2Compose, v2Ramp, v2Brake, v2BoxIndex, v2PerTick, v2WeekKey, V2_FOLLOW_DAYS, V2_MAX_TOUCHES, v2Market, v2Lang, V2_GUIDE_BASE, v2GuideFile } from './mail.js';
+  mailSend, mailDeliver, mailDrain, mailArmed, mailLanes, mailStatus, mailResume, mailRoom, mxOk } from './mail.js';
 import {
   waInbound, waSigOk, waStep, waTextBody, waReactBody, waBotLink, waMerchantNote, WA_HANDLE_RE,
 } from './wa.js';
@@ -400,7 +395,6 @@ async function route(req, url, env, ctx) {
   if (p === '/api/settings/revert' && req.method === 'POST') return revertPending(req, url, env);
   if (p === '/api/email/verify' && req.method === 'GET') return emailVerify(req, url, env);
   if (p === '/api/whop/claim' && req.method === 'POST') return whopClaim(req, url, env);
-  if (p.startsWith('/u/') && (req.method === 'GET' || req.method === 'POST')) return unsubRoute(req, url, env);
   if (p === '/api/settings/cancel' && (req.method === 'GET' || req.method === 'POST')) return cancelByMail(req, url, env);
   if (p === '/api/menu' && req.method === 'POST') return menuEdit(req, env);
   if (p === '/api/crypto/check' && req.method === 'POST') return cryptoCheck(req, env);
@@ -437,14 +431,11 @@ async function route(req, url, env, ctx) {
   if ((m = p.match(/^\/(r|g)\/([a-z0-9][a-z0-9-]{1,23})$/))) return sellerRedirect(url, env, m[2], m[1]);
   if (p === '/api/seller') return sellerView(url, env);
   if (p === '/api/leads/ingest' && req.method === 'POST') return leadsIngest(req, env);
-  /* v1.7.1, the autonomous list: read the state, trigger a pass by hand, and receive a partner
-   * application. Discovery itself is a cron job — a human only looks at what it found. */
-  if (p === '/api/discover' && req.method === 'GET') return discoverStatus(req, env);
-  if (p === '/api/discover/run' && req.method === 'POST') return discoverRun(req, env);
+  /* Partner applications still file into the leads queue. Autonomous discovery (hunting)
+   * was removed 2026-12-29 (certification); the leads desk is manual-only now. */
   if (p === '/api/partners/apply' && req.method === 'POST') return partnerApply(req, url, env);
   if (p === '/api/leads' && req.method === 'GET') return leadsListSeller(url, env);
   if (p === '/api/leads/act' && req.method === 'POST') return leadsAct(req, env);
-  if (p === '/api/outreach/mailboxes') return outreachMailboxes(req, env);
 
   // The one-tap confirm link: GET renders an inert page, the browser posts.
   if ((m = p.match(/^\/c\/([A-Za-z0-9._-]{20,400})$/))) return confirmPage(env, m[1]);
@@ -2104,8 +2095,7 @@ async function runCron(env) {
   // v2.0.0: discovery moved to the 02:xx/03:xx clock tick (its own subrequest budget);
   // the press flushes on that tick too, so the 6-hourly sweep no longer runs it twice.
   // v2.0.0: the dispatch runs first, before the store walk and the chain readers spend fetches.
-  try { out.dispatch = await dispatchTick(env); }
-  catch (e) { out.dispatch = { error: String(e && e.message || e).slice(0, 160) }; }
+  out.dispatch = { removed: 'GitHub hunt/outreach dispatch removed 2026-12-29' };
   try { out.press = await pressTick(env); }        // also on the hourly tick; press:last dedupes a minute
   catch (e) { out.press = { error: String(e && e.message || e).slice(0, 160) }; }
   try { out.leads_db = await leadsMigrate(env); } catch (e) { out.leads_db = { error: String(e && e.message || e).slice(0, 120) }; }
@@ -5910,9 +5900,8 @@ async function leadsAct(req, env) {
   if (!t.ok) return json({ ok: false, conflict: !!t.conflict, error: t.error, ...(t.actions ? { actions: t.actions } : {}) }, t.conflict ? 409 : 422);
   if (b.note) t.lead.note = String(b.note).slice(0, 300);
   if (b.sender && isEmail(String(b.sender))) t.lead.last_sender = String(b.sender).toLowerCase().slice(0, 80);
-  // outreach v2: a real reply to a link-free first touch is owed the link (the Worker sends it in-thread)
-  if (b.action === 'contacted' && b.msgid && Number(t.lead.touches) === 1) t.lead.first_msgid = String(b.msgid).slice(0, 200);
-  if (b.action === 'replied' && !t.lead.seller_code && Number(t.lead.touches) === 1 && t.lead.first_msgid) t.lead.link_owed = true;
+  // 2026-12-29: reply-link auto-send removed with the outreach engine; contacted/replied
+  // are manual records only (no message is sent by this door).
   // owner 2026-11-04: a full / unavailable / unmonitored inbox ends the lead quietly; it is neither a bounce nor a stop
   if (b.action === 'dnc' && lead.status === 'contacted' && b.why !== 'undeliverable') await v2Tally(env, b.why === 'bounce' ? 'bounced' : 'stops');
   await leadPut(env, t.lead);
@@ -5925,136 +5914,11 @@ async function leadsAct(req, env) {
   return json({ ok: true, lead: t.lead });
 }
 
-/* --------------------------------------------------------------- the autonomous list
- * v1.7.1. The playbook's first week was "build a list of 60 agencies and 30 accountants". That is
- * now a job that runs itself: the cron picks a slice of the target queries, reads public pages,
- * files candidates into the same lead pipeline the sellers work, and records what it did. It never
- * sends, never claims, and never exceeds a daily write budget — a discovery pass must never be the
- * reason an order cannot land.
+/* --------------------------------------------------------------- autonomous discovery REMOVED
+ * 2026-12-29 (certification): discoveryPass/discoverStatus/discoverRun and the worker/discover.js
+ * hunter deleted. No code path fills the leads queue by itself any more.
  */
-const DISC_STATE = 'disc:state';
-const DISC_PER_RUN_DEFAULT = 8;     // jobs per pass: enough for the directory to be asked about every ZW segment
-const DISC_LIMIT_DEFAULT = 12;      // candidates per pass
-const DISC_WRITES_MAX = 20;         // new leads per day, so the lead pipeline stays a queue
 
-async function discoverState(env) {
-  const raw = env.ORDERS ? await env.ORDERS.get(DISC_STATE, 'json').catch(() => null) : null;
-  return (raw && typeof raw === 'object') ? raw : { runs: [], done: [], added: 0, day: '', candidates: 0, errors: 0 };
-}
-
-/** One pass. Bounded by writes, not by ambition. */
-async function discoveryPass(env, opts = {}) {
-  // A switch, so a test run (or a workshop with no network) never reaches out to a search engine
-  // inside a cron. Never used to hide a failure: when it is on, it runs or it reports the error.
-  if (String(env.DISCOVERY || '') === 'off') return { ok: true, skipped: 'disabled', added: 0, candidates: 0 };
-  const st = await discoverState(env);
-  const today = new Date().toISOString().slice(0, 10);
-  if (!opts.force && st.day === today) {
-    return { ok: true, skipped: 'already_ran_today', added: 0, candidates: 0, summary: null, state: { day: st.day, added: st.added } };
-  }
-  if (opts.force === false && !quotaGate('writes', 'automation').ok) {
-    return { ok: true, skipped: 'quota', added: 0, candidates: 0 };
-  }
-  // Every market the rail is sold in — a registry of directories is only worth what it is asked,
-  // and ZW+ZA alone left Kenya and Nigeria wired but never queried.
-  const countries = (opts.countries && opts.countries.length) ? opts.countries : ['ZW', 'ZA', 'KE', 'NG'];
-  // The free plan allows 50 fetches per invocation and a morning when every source answers nothing
-  // spent 51 (each mirror tried, each reserve job asked). The pass now carries its own budget with
-  // headroom, and stops asking when it is spent instead of collecting "Too many subrequests".
-  const fetchCap = Math.max(5, Math.min(48, Number(env.DISC_FETCH_CAP) || 42));
-  let fetched = 0;
-  const budgetFetch = async (u, init) => {
-    if (fetched >= fetchCap) { const e = new Error('discovery fetch budget spent (' + fetchCap + ')'); e.budget = true; throw e; }
-    fetched++;
-    return fetch(u, init);
-  };
-  const run = await runDiscovery({
-    fetch: budgetFetch, spent: () => fetched >= fetchCap,
-    nowMs: Date.now(), countries,
-    // a paid/keyed provider if the Worker holds one; otherwise the search leg stays Bing RSS
-    search: searchProvider(env),
-    perRun: Math.max(1, Math.min(12, Number(opts.perRun) || DISC_PER_RUN_DEFAULT)),
-    limit: Math.max(1, Math.min(24, Number(opts.limit) || DISC_LIMIT_DEFAULT)),
-    perQuery: 3, done: st.done || [],
-    // The map is answered once a day per segment and kept for twenty hours: a capacity spike at
-    // Overpass must not cost the day's list, and the data changes at map speed, not shop speed.
-    cacheGet: async (k) => {
-      try { return await env.ORDERS.get('osm:' + k, 'json'); } catch (e) { return null; }
-    },
-    cachePut: async (k, v) => {
-      try { await env.ORDERS.put('osm:' + k, JSON.stringify(v), { expirationTtl: 20 * 3600 }); quotaNote('writes', 'automation'); } catch (e) { void e; }
-    },
-  });
-  const summary = discoverySummary(run.candidates);
-  const budget = Math.max(0, Math.min(DISC_WRITES_MAX, Number(opts.writes) || DISC_WRITES_MAX) - (st.added_today || 0));
-  const batch = run.candidates.filter((c) => c.email || c.phone || c.source_url).slice(0, budget);
-  let ingest = { counts: { added: 0, updated: 0, duplicate: 0, invalid: 0 }, added_ids: [] };
-  if (batch.length) {
-    try { ingest = await ingestLeads(env, batch); } catch (e) { ingest.error = String(e && e.message || e); }
-  }
-  const next = {
-    ...st,
-    day: today,
-    added_today: (st.added_today || 0) + (ingest.counts.added || 0),
-    added: (st.added || 0) + (ingest.counts.added || 0),
-    candidates: (st.candidates || 0) + summary.candidates,
-    errors: (st.errors || 0) + run.errors.length,
-    done: [...new Set([...(st.done || []), ...run.ran.map((r) => r.key)])].slice(-400),
-    runs: [...(st.runs || []), {
-      at: new Date().toISOString(), day: run.day,
-      queries: run.ran.length, candidates: summary.candidates, added: ingest.counts.added || 0,
-      by_segment: summary.by_segment, errors: run.errors.length,
-      // what the gate refused, so "a quiet morning" and "a broken gate" look different in the log
-      rejected: run.rejected || {},
-      // the text of what went wrong, not only the count: "errors: 1" diagnoses nothing
-      last_errors: run.errors.slice(0, 3),
-    }].slice(-30),
-  };
-  if (env.ORDERS && (ingest.counts.added || run.ran.length)) {
-    try { await governedPut(env.ORDERS, DISC_STATE, JSON.stringify(next), null, 'automation'); } catch (e) { void e; }
-  }
-  return { ok: true, ran: run.ran.length, candidates: summary.candidates, added: ingest.counts.added || 0,
-    updated: ingest.counts.updated || 0, by_segment: summary.by_segment, errors: run.errors.slice(0, 3),
-    rejected: run.rejected || {},
-    summary: summary.note, state: { day: next.day, added_today: next.added_today, added: next.added } };
-}
-
-async function discoverStatus(req, env) {
-  const denied = await pressAdmin(req, env); if (denied) return denied;
-  const st = await discoverState(env);
-  return json({
-    ok: true,
-    targets: TARGET_SEGMENTS.map((t) => ({ rank: t.rank, key: t.key, label: t.label, why: t.why, queries: Object.values(t.queries || {}).reduce((a, x) => a + x.length, 0) })),
-    state: { day: st.day || 'never', runs: (st.runs || []).length, added: st.added || 0, added_today: st.added_today || 0, candidates: st.candidates || 0, errors: st.errors || 0, queries_seen: (st.done || []).length },
-    gate: { rules: ['platform', 'unverified', 'no_local_signal', 'no_name', 'generic_name', 'institution', 'no_contact'],
-      note: 'A candidate is filed only if its page was read, names the market, gives a business name and a way to answer. Refusals are counted, never padded over.' },
-    last: (st.runs || []).slice(-5).reverse(),
-    budget: { per_day_writes: DISC_WRITES_MAX, per_run_queries: DISC_PER_RUN_DEFAULT, per_run_candidates: DISC_LIMIT_DEFAULT },
-    // What is wired, per country, so "why is the list thin" has an answer that is not a guess.
-    sources: {
-      directories: Object.entries(DIRECTORY_SITES).map(([cc, d]) => ({ country: cc, site: d.host, kind: d.kind })),
-      directoryless: ['ZA'],
-      search: searchProvider(env) ? { provider: searchProvider(env).provider, label: searchProvider(env).label, state: 'on' } : {
-        state: 'off',
-        reason: 'no key — set BRAVE_KEY (2,000 free queries a month) or SERPAPI_KEY (100) as a Worker secret and the search leg turns on in the next pass',
-      },
-      never: ['linkedin.com', 'facebook.com profiles', 'any page behind a login'],
-      why: 'A directory the business chose to be listed in is consent. A profile somebody did not publish for this is not, and both networks block datacentre traffic anyway.',
-    },
-    note: 'Discovery reads public pages and files candidates into the lead queue. It never sends, never claims a lead and never overrides the do-not-contact ledger. A human opens the queue; the cron only fills it.',
-  }, 200, { 'Cache-Control': 'no-store' });
-}
-
-async function discoverRun(req, env) {
-  const denied = await pressAdmin(req, env); if (denied) return denied;
-  const b = await readBody(req).catch(() => ({}));
-  const out = await discoveryPass(env, { force: true, perRun: b.perRun, limit: b.limit, countries: b.countries });
-  return json(out, out.ok ? 200 : 502);
-}
-
-/** A partner application is a lead, filed by the same pipeline, with the segment the playbook says
- *  is worth most. Public by necessity, so it is throttled per address and stores nothing a stranger
- *  can abuse: no seller allocation trouble, no echo of other applicants. */
 async function partnerApply(req, url, env) {
   const b = await readBody(req).catch(() => ({}));
   const ip = ipOf(req);
@@ -6115,60 +5979,9 @@ async function pressTick(env) {
   try { await env.ORDERS.put('press:last', JSON.stringify(sum)); } catch (e) { void e; }
   return sum;
 }
-async function dispatchTick(env) {
-  const day = new Date().getUTCDay();
-  if (day === 0 || day === 6) return { skipped: 'weekend' };
-  if (!env.ORDERS) return { ran: 0 };
-  // The 00:15 sweep is the first of a new UTC day, so it used to fire the Gmail runner at 02:15 in
-  // Harare: cold mail arriving in the night. The day's dispatch now belongs to 06:15 (08:15 local),
-  // with 12:15 and 18:15 as the retries.
-  const fh = env.DISPATCH_FROM_HOUR;
-  const fromHour = fh !== undefined && fh !== '' && Number.isFinite(Number(fh)) ? Number(fh) : 6;
-  if (new Date().getUTCHours() < fromHour) return { skipped: 'before ' + fromHour + ':00 UTC: mail goes out in business hours' };
-  const stamp = new Date().toISOString().slice(0, 10);
-  const last0 = await env.ORDERS.get('dispatch:last', 'json').catch(() => null);
-  const last = (last0 && last0.day === stamp) ? last0 : null;
-  // 2026-11-01 Actions budget: the lead hunt goes out Mon/Wed/Fri (core.js leadsHuntToday,
-  // env.LEADS_HUNT_DAYS retunes it), outreach every weekday.
-  const huntToday = leadsHuntToday(day, env.LEADS_HUNT_DAYS);
-  // 2026-11-02 owner: Gmail outreach is paused in every business. OUTREACH_LV=off stops the Worker's own
-  // first touches AND the Actions runner dispatch; the lead hunt and all merchant mail carry on.
-  const outreachOff = String(env.OUTREACH_LV || 'on') === 'off';
-  const done = (k) => (k === 'leads_hunt' && !huntToday) || (k === 'outreach' && outreachOff) || !!(last && last[k] === 'dispatched');
-  if (done('leads_hunt') && done('outreach')) return { skipped: 'today already dispatched', day: stamp, ...(outreachOff ? { outreach: 'off' } : {}) };
-  const out = { day: stamp, at: new Date().toISOString(),
-    leads_hunt: !huntToday ? 'not_today' : (done('leads_hunt') ? 'dispatched' : 'skipped_no_token'), outreach: outreachOff ? 'off' : (done('outreach') ? 'dispatched' : 'skipped_no_token') };
-  if (!(env.GH_DISPATCH_TOKEN && env.GH_REPO)) return out;   // nothing attempted, nothing worth a write
-  const fire = async (wf, inputs) => {
-    const r = await fetch('https://api.github.com/repos/' + env.GH_REPO + '/actions/workflows/' + wf + '/dispatches', {
-      method: 'POST', headers: { authorization: 'Bearer ' + env.GH_DISPATCH_TOKEN, accept: 'application/vnd.github+json',
-        'content-type': 'application/json', 'user-agent': 'tapstall/1 (scheduler)' },
-      body: JSON.stringify({ ref: env.GH_REF || 'main', inputs }) });
-    return r.status === 204 ? 'dispatched' : 'http ' + r.status;
-  };
-  // v2.0.0: each workflow is stamped on its own and only when GitHub said 204. The old code stamped
-  // the day after an exception ("Too many subrequests"), so a failed morning was never retried.
-  if (!done('leads_hunt')) {
-    try { out.leads_hunt = await fire('leads-hunt.yml', { post: 'true' }); }
-    catch (e) { out.leads_hunt = 'error'; out.error = String(e && e.message || e).slice(0, 120); }
-  }
-  if (!done('outreach')) {
-    try { out.outreach = await fire('outreach.yml', { mode: 'send_and_poll' }); }
-    catch (e) { out.outreach = 'error'; out.outreach_error = String(e && e.message || e).slice(0, 120); }
-  }
-  try { await governedPut(env.ORDERS, 'dispatch:last', JSON.stringify(out), null, 'automation'); } catch (e) { void e; }
-  return out;
-}
-/* ------------------------------------------------------------ outreach over the Gmail lanes (outreach v2, 2026-11-04)
- * The Worker is the only sender for house leads: two outreach-only lanes (gm1, gm2), each lead pinned to one
- * box, T1 with no links, the link on reply or at day 7, a last note at day 14, then silence. The Actions
- * runner reads replies and sends only for sellers' own leads. Weekdays 07:00-16:59 UTC. Every lead is
- * re-judged by the gate before a first touch, the domain must publish a mail server, and every cold
- * message carries a one-click unsubscribe header and a "reply stop" line. */
-async function unsubLink(env, lead) {
-  const tok = (await sign(capKey(env), 'unsub:' + lead.id)).replace(/[^A-Za-z0-9]/g, '').slice(0, 22);
-  return `${String(env.PUBLIC_ORIGIN || PRESS_ORIGIN_FALLBACK).replace(/\/+$/, '')}/u/${lead.id}/${tok}`;
-}
+// dispatchTick + the /u/ unsubscribe link helper removed 2026-12-29 (certification):
+// nothing fires the leads-hunt/outreach GitHub workflows any more.
+
 async function leadPut(env, lead) {
   if (await leadsOnDb(env)) { await dbOp(env, 'lead.put', { docs: [lead] }); memDel('leads:all'); return; }
   await env.ORDERS.put('lead:' + lead.id, JSON.stringify(lead), { metadata: leadMeta(lead) }); quotaNote('writes', 'automation'); memDel('leads:all');
@@ -6195,144 +6008,16 @@ async function v2Tally(env, field) {
   } catch (e) { void e; }
 }
 
-/** Outreach v2 (owner 2026-11-04): link answers first, then due T2/T3 from the lead's own box, then fresh
- *  link-free T1s spread over the window. Daily = ramp (10/25/50 from 5 Nov) capped by OUTREACH_DAILY. */
-async function outreachTick(env, nowMs) {
-  const now = nowMs || Date.now();
-  const d = new Date(now), h = d.getUTCHours(), wd = d.getUTCDay();
-  if (String(env.OUTREACH_LV || 'on') === 'off') return { skipped: 'off' };
-  if (String(env.OUTREACH_WINDOW || '') !== 'always' && (wd === 0 || wd === 6 || h < 7 || h > 16)) return { skipped: 'outside the send window' };
-  const lanes = mailLanes(env).filter((l) => l.outreach);
-  if (!lanes.length) return { skipped: 'no outreach lane' };
-  // decided on the first tick of the hour (one list an hour keeps the KV list budget)
-  if (String(env.OUTREACH_WINDOW || '') !== 'always' && d.getUTCMinutes() >= 20) return { skipped: 'outreach is decided on the first tick of the hour' };
-  if (!await mailRoom(env, 'outreach')) return { skipped: 'lane has no outreach room this hour' };
-  const users = lanes.map((l) => l.user.toLowerCase());
-  const nowIso = d.toISOString();
-  const dayKey = 'outreach:day:' + nowIso.slice(0, 10);
-  let sentToday = Number(await env.STORES.get(dayKey).catch(() => 0)) || 0;
-  const daily = Math.min(Number(env.OUTREACH_DAILY) || 50, v2Ramp(now, env.OUTREACH_START || ''));
-  const wkKey = v2WeekKey(now);
-  const wk = (await env.STORES.get(wkKey, 'json').catch(() => null)) || { sent: 0, bounced: 0, stops: 0 };
-  const brake = v2Brake(wk);
-  const budget = v2PerTick(daily - sentToday, h, 16);
-  const idx = await leadIndex(env);
-  const rows = idx.legacy.length ? await listLeads(env, { limit: 2000 }) : idx.rows;
-  const house = rows.filter((l) => !l.seller_code && l.email);
-  const links = house.filter((l) => l.status === 'replied' && l.link_owed);
-  const follow = house.filter((l) => l.status === 'contacted' && (Number(l.touches) || 0) < V2_MAX_TOUCHES
-    && l.next_follow_at && l.next_follow_at <= nowIso && users.includes(String(l.last_sender || '').toLowerCase()));
-  // 2026-11-06 step 4: every country has copy (its language, or English); a country field that is not a country code waits
-  const first = brake ? [] : house.filter((l) => l.status === 'queued' && (!leadCc(l.country) || v2Market(leadCc(l.country))));
-  const out = { considered: links.length + follow.length + first.length, sent: 0, held: 0, dnc: 0, daily, sent_today: sentToday, budget };
-  if (brake) out.brake = brake;
-  const origin = env.PUBLIC_ORIGIN || PRESS_ORIGIN_FALLBACK;
-  const fromName = String(env.OUTREACH_FROM_NAME || 'Courage');
-  const postal = String(env.POSTAL_ADDRESS || '');
-  let checks = 0, counted = 0, wkDirty = false;
-  for (const lead0 of [...links, ...follow, ...first]) {
-    const kind = links.includes(lead0) ? 'link' : follow.includes(lead0) ? 'follow' : 'first';
-    if (kind !== 'link' && counted >= budget) break;
-    if (checks++ >= budget + 6) break;                // each check may cost a DNS fetch + a write
-    const lead = await leadGet(env, lead0.id);   // fresh: the runner may have moved it
-    if (!lead || !lead.id) continue;
-    if (kind === 'link' ? !(lead.status === 'replied' && lead.link_owed) : lead.status !== (kind === 'first' ? 'queued' : 'contacted')) continue;
-    const email = kind === 'first' ? leadEmailFor(lead.email, lead.source_url, lead.website) : String(lead.email || '').toLowerCase();
-    if (kind === 'first') {
-      const junk = leadJunkReason(lead);
-      if (junk || !email) { await leadPut(env, { ...lead, status: 'research_hold', junk: junk || 'address does not belong to the business', updated_at: nowIso }); out.held++; continue; }
-    }
-    if (!email) continue;
-    if (await env.STORES.get('Lead:' + email).catch(() => null)) { await leadDnc(env, lead, 'on the do-not-contact ledger', 'ledger'); out.dnc++; continue; }
-    if (kind === 'first' && !await mxOk(email.split('@')[1], env.MAIL_TEST_FETCH)) { await leadDnc(env, lead, 'domain publishes no mail server', 'mx'); out.dnc++; continue; }
-    const box = kind === 'first' ? lanes[v2BoxIndex(email, lanes.length)].user : String(lead.last_sender || '');
-    // a T2 in a language other than English carries the pre-rendered guide; no guide this tick = no T2 this tick
-    const guide = kind === 'follow' && (Number(lead.touches) || 0) === 1 && v2Lang(leadCc(lead.country)) !== 'en'
-      ? await v2GuideFetch(env, v2Lang(leadCc(lead.country))) : null;
-    const m = v2Compose({ ...lead, country: leadCc(lead.country) }, { origin, fromName, postal, kind: kind === 'link' ? 'link' : '', guide });
-    if (m.missing) { out.guide_wait = (out.guide_wait || 0) + 1; continue; }
-    const unsub = kind === 'link' ? null : { url: await unsubLink(env, lead) };
-    const r = await mailSend(env, { to: email, subject: m.subject, text: m.text, kind: 'outreach', fromName: fromName + ', Tapstall', ...(m.attachments ? { attachments: m.attachments } : {}),
-      laneUser: box, inReplyTo: kind === 'first' ? '' : (lead.first_msgid || ''), ...(unsub ? { unsubscribe: unsub } : {}) }, { now });
-    if (r.sent) {
-      if (kind === 'link') await leadPut(env, { ...lead, link_owed: false, updated_at: nowIso });
-      else {
-        const t = leadTransition(lead, 'contacted', 'owner', { follow_days: V2_FOLLOW_DAYS[Math.min(Number(lead.touches) || 0, V2_MAX_TOUCHES - 1)], now });
-        if (t.ok) { t.lead.last_sender = String(r.user || box).toLowerCase(); if (kind === 'first') t.lead.first_msgid = r.messageId; await leadPut(env, t.lead); }
-        counted++; sentToday++; wk.sent = (Number(wk.sent) || 0) + 1; wkDirty = true;
-        out.to_lead = lead.id;
-      }
-      out.sent++;
-      continue;
-    }
-    if (r.permanent) {
-      // a full / temporarily refusing mailbox is not a bounce (owner 2026-11-04)
-      const soft = /\b(5\.2\.2|4\.\d\.\d+)\b|mailbox (is )?full|over (the )?quota|quota exceeded|insufficient (storage|space)|temporar/i.test(String(r.why || ''));
-      await leadDnc(env, lead, (soft ? 'undeliverable at send: ' : 'refused at send: ') + String(r.why).slice(0, 60), soft ? 'undeliverable' : 'bounce'); out.dnc++;
-      if (!soft) { wk.bounced = (Number(wk.bounced) || 0) + 1; wkDirty = true; }
-      continue;
-    }
-    if (r.why === 'lanes_full') continue;              // this lead's box is full this hour; the other box may not be
-    out.why = r.why; break;
-  }
-  if (counted) { try { await env.STORES.put(dayKey, String(sentToday), { expirationTtl: 3 * 86400 }); } catch (e) { void e; } }
-  if (wkDirty) { try { await env.STORES.put(wkKey, JSON.stringify(wk), { expirationTtl: 21 * 86400 }); } catch (e) { void e; } }
-  out.sent_today = sentToday;
-  return out;
-}
+// outreachTick, v2GuideFetch and unsubRoute removed 2026-12-29 (certification):
+// the Worker no longer sends cold first touches/follow-ups or link replies.
 
-/** The guide PDFs live on the Pages mirror (pages/public/guides); one fetch per language per isolate. */
-const V2_GUIDES = new Map();
-async function v2GuideFetch(env, lang) {
-  if (V2_GUIDES.has(lang)) return V2_GUIDES.get(lang);
-  const base = String(env.GUIDE_BASE || V2_GUIDE_BASE).replace(/\/+$/, '');
-  try {
-    const r = await (env.MAIL_TEST_FETCH || fetch)(base + '/' + v2GuideFile(lang), { cf: { cacheTtl: 86400, cacheEverything: true } });
-    if (!r || !r.ok) return null;
-    const buf = new Uint8Array(await r.arrayBuffer());
-    if (buf.length < 2000 || buf.length > 2e6 || String.fromCharCode(...buf.slice(0, 5)) !== '%PDF-') return null;
-    const g = { filename: 'tapstall-guide-' + lang + '.pdf', type: 'application/pdf', content: buf };
-    V2_GUIDES.set(lang, g);
-    return g;
-  } catch (e) { void e; return null; }
-}
-
-/** /u/<lead>/<tok>: GET shows one button (scanners prefetch); POST (the button, or a mail client's
- *  RFC 8058 one-click) writes the do-not-contact ledger. */
-async function unsubRoute(req, url, env) {
-  const m = url.pathname.match(/^\/u\/([a-z0-9-]{1,40})\/([A-Za-z0-9]{10,40})$/);
-  const page = (msg, form) => html('<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><meta name=robots content=noindex>'
-    + '<title>Tapstall</title><body style="font:17px system-ui;max-width:34rem;margin:3rem auto;padding:0 1rem;line-height:1.5"><h1 style="font-size:1.3rem">Tapstall</h1><p>' + msg + '</p>' + (form || '') + '</body>', 200, NOINDEX);
-  if (!m) return page('That link is not complete. Reply to the email with the word STOP and a person will remove you.');
-  const want = (await sign(capKey(env), 'unsub:' + m[1])).replace(/[^A-Za-z0-9]/g, '').slice(0, 22);
-  if (!timingSafeEq(want, m[2])) return page('That link is not valid. Reply to the email with the word STOP and a person will remove you.');
-  const lead = await leadGet(env, m[1]);
-  if (req.method !== 'POST') {
-    if (lead && lead.status === 'dnc') return page('You are already unsubscribed. We will not write again.');
-    return page('Stop all emails from Tapstall to this business?', '<form method=post><button style="font:inherit;padding:.7rem 1.2rem">Unsubscribe</button></form>');
-  }
-  if (lead && lead.status !== 'dnc') { if (lead.status === 'contacted') await v2Tally(env, 'stops'); await leadDnc(env, lead, 'unsubscribed by link', 'unsubscribe'); }
-  return page('Done. You will not hear from us again.');
-}
-
-/** The hourly clock (PRESS_CRON; every 20 minutes before the 2026-11-01 Cloudflare budget). Each job is small, and discovery — the only one that fans out
- *  to dozens of fetches — gets its own invocation in the quiet hour, so it can never again starve
- *  the dispatch of its 50-subrequest allowance (the 2026-10-28 "Too many subrequests"). */
 async function tick(env) {
   const out = {};
-  const h = new Date().getUTCHours();
-  if (h === 2 || h === 3) {
-    const st = await discoverState(env).catch(() => ({}));
-    if (st.day !== new Date().toISOString().slice(0, 10)) {
-      try { const d = await discoveryPass(env, {}); out.discovery = { added: d.added || 0, candidates: d.candidates || 0, skipped: d.skipped || null }; }
-      catch (e) { out.discovery = { error: String(e && e.message || e).slice(0, 80) }; }
-      if (!(out.discovery && out.discovery.skipped)) return out;   // it really ran: this invocation's fetches are spent
-
-    }
-  }
+  // 2026-12-29 certification: autonomous discovery (hunting) and the Worker cold-outreach
+  // tick removed. The hourly clock now only flushes press/social posts and retries parked
+  // transactional mail.
   try { out.press = await pressTick(env); } catch (e) { out.press = { error: String(e && e.message || e).slice(0, 120) }; }
   try { out.mailq = await mailDrain(env, 3); } catch (e) { out.mailq = { error: String(e && e.message || e).slice(0, 120) }; }
-  try { out.outreach = await outreachTick(env); } catch (e) { out.outreach = { error: String(e && e.message || e).slice(0, 120) }; }
   return out;
 }
 
@@ -6611,22 +6296,8 @@ async function hookWhop(req, url, env, ctx) {
  *  uppercased with non-letters stripped, OWNER for the house mailbox), and the one caller who
  *  may read them back is the admin-gated runner. They are never in KV, never in git, and this
  *  answer is never cached. */
-async function outreachMailboxes(req, env) {
-  const denied = await pressAdmin(req, env); if (denied) return denied;
-  const out = [];
-  for (const k of Object.keys(env || {})) {
-    const m = k.match(/^GMAIL_([A-Z0-9]+)_USER$/);
-    if (m && env['GMAIL_' + m[1] + '_APP_PASSWORD']) out.push({ tag: m[1], user: String(env[k]), app_password: String(env['GMAIL_' + m[1] + '_APP_PASSWORD']),
-      smtp: true, imap_host: 'imap.gmail.com' });
-  }
-  // A Worker lane on a box the runner doesn't already know (MAILBOX_<ID>_* secrets) is poll-only for the
-  // runner: the Worker sends on it under its own hourly counter; the runner only reads replies.
-  for (const l of mailLanes(env)) {
-    if (out.some((o) => o.user.toLowerCase() === l.user.toLowerCase())) continue;
-    out.push({ tag: 'W' + l.id.toUpperCase(), user: l.user, app_password: l.pass, smtp: false, imap_host: l.imapHost, readonly: true });
-  }
-  return json({ ok: true, mailboxes: out }, 200, { 'Cache-Control': 'no-store' });
-}
+// outreachMailboxes removed 2026-12-29 (certification): the runner door that handed Gmail
+// credentials to GitHub Actions is gone with the runner.
 
 /* The privacy notice: Meta asks for one before a WhatsApp app goes live, and buyers who order in
  * a chat are owed the same plain account of what is kept as buyers on the storefront. */

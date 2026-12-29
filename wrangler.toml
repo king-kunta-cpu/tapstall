@@ -40,3 +40,9 @@ crons = ["15 6,12,18,0 * * *", "5 * * * *"]   # hourly clock: Cloudflare budget 
 [observability]
 # Quota-first: invocation logs are off; /__selftest + ops health are the witness.
 enabled = false
+
+# 2026-12-29 certification: hunt/outreach vars (OUTREACH_LV, OUTREACH_DAILY,
+# POSTAL_ADDRESS, gm1/gm2 MAILBOXES lanes) removed. Owner transactional lane only.
+[vars]
+PUBLIC_ORIGIN = "https://tapstall.tapstall.workers.dev"
+MAILBOXES = '[{"id":"owner","provider":"gmail","fromName":"Tapstall","hourly":6}]'

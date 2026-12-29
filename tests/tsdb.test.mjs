@@ -134,17 +134,10 @@ test('every deploy path carries the SQL store binding and its migration after wa
   assert.equal(typeof mod.TsDb, 'function');
 });
 
-test('harvest: the script selftest passes, and the market helpers say who has copy', async () => {
-  const out = execFileSync('python3', [join(root, 'scripts/harvest_global.py'), '--selftest'], { encoding: 'utf8' });
-  assert.match(out, /SELFTEST OK/);
+test('leads: market helpers say who has copy (harvest script removed 2026-12-29)', async () => {
   const core = await import(pathToFileURL(join(root, 'worker/core.js')).href);
-  const mail = await import(pathToFileURL(join(root, 'worker/mail.js')).href);
   assert.equal(core.leadCc('ZA'), 'za');
   assert.equal(core.leadCc('Zimbabwe'), 'zw');
   assert.equal(core.leadCc('somewhere'), '');
-  assert.equal(mail.v2Market('ZW'), true);
-  assert.equal(mail.v2Market('pe'), true, 'step 4: every country has copy');
-  assert.equal(mail.v2Market(''), false);
-  assert.deepEqual(['pe', 'ao', 'ci', 'eg', 'tr', 'id', 'ua', 'vn', 'ke', 'zw'].map(mail.v2Lang), ['es', 'pt', 'fr', 'ar', 'tr', 'id', 'uk', 'vi', 'en', 'en']);
   assert.equal(core.tsdbIndexRow({ id: 'x', status: 'queued', cc: 'pe' }).country, 'pe');
 });

@@ -15,7 +15,6 @@ import re, sys, json as _json, os as _os
 worker = open('worker/worker.js', encoding='utf-8').read()
 core = open('worker/core.js', encoding='utf-8').read()
 rail = open('worker/rail.js', encoding='utf-8').read()
-discover = open('worker/discover.js', encoding='utf-8').read()
 mail = open('worker/mail.js', encoding='utf-8').read()
 
 def inline(src, name, needs, target):
@@ -44,13 +43,8 @@ worker = inline(rail, 'rail',
     ("function settlement", "function railCatalogue", "function allocateCents", "function paymentEvent",
      "function verifyWebhook", "function vettingPlan", "function collectSettlement", "async function hmacSha256Hex"),
     worker)
-# v1.7.1: discovery rides in the same bundle for the same reason, and this is the module that
-# proved the regex had to be tightened: left out, the routes answer 500 with a ReferenceError and
-# nothing else on the platform notices.
-worker = inline(discover, 'discover',
-    ("const TARGET_SEGMENTS", "function discoveryPlan", "async function runDiscovery",
-     "function candidateLead", "function hookFor", "function readPageEvidence"),
-    worker)
+# 2026-12-29: worker/discover.js (autonomous hunting) deleted in the outreach-free certification;
+# nothing is inlined for it any more.
 # v2.2.0: the Gmail mail lane (merchant mail + first touches), same reason again.
 worker = inline(mail, 'mail',
     ("async function mailSend", "async function mailDeliver", "async function mailDrain", "function mailLanes",

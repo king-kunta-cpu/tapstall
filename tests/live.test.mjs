@@ -4813,133 +4813,28 @@ test('1.1.0 Whop: signed payment activates, forgery/replay/companion/failure do 
       assert.ok(next.json.activated === 'whop-shop' || next.json.companion, next.text);
     } finally { disarmMail(); }
 
-    // the outreach runner's doors: mailboxes only behind the admin gate, and an owner may
-    // act AS the allocated seller (never for a different one)
-    env.GMAIL_OWNER_USER = 'Tapstall@gmail.com'; env.GMAIL_OWNER_APP_PASSWORD = 'aaaa bbbb cccc dddd';
-    const mbLocked = await call('/api/outreach/mailboxes');
-    assert.equal(mbLocked.status, 401, 'mailbox credentials fail closed');
+    // 2026-12-29 certification: the outreach-runner mailbox door (which handed Gmail
+    // credentials to GitHub Actions) is removed, admin key or not.
     const mb = await call('/api/outreach/mailboxes', { confirm: true, headers: { 'x-tapstall-admin': SECRET } });
-    assert.equal(mb.status, 200, mb.text);
-    assert.deepEqual(mb.json.mailboxes.map((m) => m.tag), ['OWNER']);
+    assert.equal(mb.status, 404, 'the runner mailbox route is gone: ' + mb.text);
   } finally {
     delete env.WHOP_WEBHOOK_SECRET; delete env.WHOP_CHECKOUT_URL;
     delete env.GMAIL_OWNER_USER; delete env.GMAIL_OWNER_APP_PASSWORD;
   }
 });
 
-test('v2.0.0 outreach: the hourly tick sends one gated first touch from the Gmail lane, with a working one-click unsubscribe', async () => {
-  const sent = armMail();
-  env.OUTREACH_WINDOW = 'always';
-  env.MAIL_TEST_FETCH = async () => new Response(JSON.stringify({ Status: 0, Answer: [{ type: 15, data: '10 mx.hararekota.co.zw.' }] }));
-  try {
-    const ing = await call('/api/leads/ingest', { method: 'POST', confirm: true, headers: { 'x-tapstall-admin': SECRET }, body: { leads: [
-      { business: 'Harare Kota House', email: 'orders@hararekota.co.zw', phone: '263771239876', source_url: 'https://hararekota.co.zw/menu',
-        note: 'WhatsApp to order, EcoCash accepted', country: 'ZW', segment: 'social_merchants', seller_code: '' },
-      { business: 'Meta', email: 'support@meta.com', source_url: 'https://faq.whatsapp.com/123', note: 'order on whatsapp', country: 'ZW' },
-    ] } });
-    assert.equal(ing.status, 200, ing.text);
-    assert.equal(ing.json.counts.junk, 1, 'the WhatsApp FAQ is dropped at the door: ' + JSON.stringify(ing.json));
-    // this suite registered sellers, so the hash allocated the lead to one; make it a house lead
-    // (production has none) — the Worker's own voice only works the house queue
-    for (const [k, v] of env.ORDERS._map) {
-      if (!k.startsWith('lead:')) continue;
-      const l = JSON.parse(v.value || v);
-      if (l.business === 'Harare Kota House') { l.seller_code = ''; await env.ORDERS.put(k, JSON.stringify(l)); }
-    }
-    const w = await load();
-    const jobs = [];
-    await w.scheduled({ cron: '5 * * * *', scheduledTime: Date.now() }, env, { waitUntil: (p) => jobs.push(p) });
-    const out = await jobs[0];
-    assert.equal(out.outreach.sent, 1, 'one first touch per tick: ' + JSON.stringify(out));
-    assert.equal(sent.length, 1);
-    const m = sent[0];
-    assert.match(m.mime, /^List-Unsubscribe: <https:\/\/[^>]+\/u\/[a-z0-9-]+\/[A-Za-z0-9]+>/m, 'RFC 8058 header');
-    assert.match(m.mime, /^List-Unsubscribe-Post: List-Unsubscribe=One-Click/m);
-    assert.doesNotMatch(m.mime, /^Auto-Submitted/m, 'a first touch is a person writing, not an auto-reply');
-    const lead = await env.ORDERS.get('lead:' + out.outreach.to_lead, 'json');
-    assert.equal(lead.status, 'contacted');
-    assert.equal(lead.last_sender, 'shop.box@gmail.com', 'the follow-up will come from the same box');
-    assert.match(lead.first_msgid || '', /^<.+@tapstall\.mail>$/, 'T2/T3 thread under it');
-    // outreach v2: the first touch carries no link at all; the one-click unsubscribe rides in the header
-    assert.doesNotMatch(mailBody(m), /https?:\/\/|www\.|\/onboard/);
-    assert.match(mailBody(m), /reply "stop"/);
-    const u = m.mime.match(/^List-Unsubscribe: <https:\/\/[^>\/]+(\/u\/[a-z0-9-]+\/[A-Za-z0-9]+)>/m)[1];
-    const view = await call(u);
-    assert.match(view.text, /<form method=post>/, 'GET only offers the button');
-    assert.equal((await env.ORDERS.get('lead:' + lead.id, 'json')).status, 'contacted');
-    const bad = await call(u.replace(/\/[A-Za-z0-9]+$/, '/AAAAAAAAAAAAAAAAAAAAAA'), { method: 'POST' });
-    assert.match(bad.text, /not valid/, 'a forged token unsubscribes nobody');
-    const done = await call(u, { method: 'POST' });
-    assert.match(done.text, /Done/);
-    assert.equal((await env.ORDERS.get('lead:' + lead.id, 'json')).status, 'dnc');
-    assert.ok(await env.STORES.get('Lead:' + lead.email), 'and the do-not-contact ledger has the address');
-    const lanes = await call('/api/outreach/mailboxes', { confirm: true, headers: { 'x-tapstall-admin': SECRET } });
-    const owner = lanes.json.mailboxes.filter((x) => x.user === 'shop.box@gmail.com');
-    assert.equal(owner.length, 1, 'the Worker and the runner share one Gmail box: listed once');
-    assert.ok(owner[0].smtp === true && owner[0].imap_host === 'imap.gmail.com', 'the runner sends from it and reads its replies over Gmail IMAP');
-    env.MAILBOXES = JSON.stringify([{ id: 'owner', provider: 'gmail' }, { id: 'gm2', provider: 'gmail' }]);
-    Object.assign(env, { MAILBOX_GM2_USER: 'second.box@gmail.com', MAILBOX_GM2_PASS: 'pw' });
-    const lanes2 = await call('/api/outreach/mailboxes', { confirm: true, headers: { 'x-tapstall-admin': SECRET } });
-    const wl = lanes2.json.mailboxes.find((x) => x.tag === 'WGM2');
-    assert.ok(wl && wl.smtp === false && wl.readonly === true && wl.imap_host === 'imap.gmail.com', 'a Worker-only box is poll-only for the runner');
-  } finally { disarmMail(); delete env.OUTREACH_WINDOW; delete env.MAIL_TEST_FETCH; }
-});
-
-test('v2.0.0 dispatch: a failed workflow is retried on the next sweep, a dispatched one is not re-fired', async () => {
-  const saved = globalThis.fetch;
-  const fired = [];
-  let fail = true;
-  globalThis.fetch = async (u, init) => {
-    if (String(u).includes('api.github.com')) {
-      const wf = String(u).match(/workflows\/([^/]+)\//)[1];
-      fired.push(wf);
-      if (fail && wf === 'outreach.yml') throw new Error('Too many subrequests.');
-      return new Response(null, { status: 204 });
-    }
-    return saved(u, init);
-  };
-  env.GH_DISPATCH_TOKEN = 't'; env.GH_REPO = 'o/r'; env.DISPATCH_FROM_HOUR = '0';
-  const realDay = Date.prototype.getUTCDay;
-  Date.prototype.getUTCDay = function () { return 3; };
-  try {
-    await env.ORDERS.delete('dispatch:last');
-    const w = await load();
-    const run = async () => { const jobs = []; await w.scheduled({ scheduledTime: Date.now() }, env, { waitUntil: (p) => jobs.push(p) }); await Promise.all(jobs); };
-    await run();
-    const first = await env.ORDERS.get('dispatch:last', 'json');
-    assert.equal(first.leads_hunt, 'dispatched');
-    assert.equal(first.outreach, 'error', JSON.stringify(first));
-    fail = false; fired.length = 0;
-    await run();
-    assert.deepEqual(fired, ['outreach.yml'], 'only the one that failed is fired again');
-    const second = await env.ORDERS.get('dispatch:last', 'json');
-    assert.equal(second.outreach, 'dispatched');
-  } finally {
-    globalThis.fetch = saved; delete env.GH_DISPATCH_TOKEN; delete env.GH_REPO; delete env.DISPATCH_FROM_HOUR; Date.prototype.getUTCDay = realDay;
-    await env.ORDERS.delete('dispatch:last');
-  }
-});
-
-test('v2.1.0 dispatch: before the business-hours mark the sweep fires nothing and writes nothing', async () => {
-  // DISPATCH_FROM_HOUR defaults to 6 (08:00 in Harare); 24 puts every real hour "before" it, so the
-  // gate is exercised without faking midnight (which would run the whole nightly sweep here).
-  const saved = globalThis.fetch; const fired = [];
-  globalThis.fetch = async (u, init) => { if (String(u).includes('api.github.com')) { fired.push(u); return new Response(null, { status: 204 }); } return saved(u, init); };
-  env.GH_DISPATCH_TOKEN = 't'; env.GH_REPO = 'o/r'; env.DISPATCH_FROM_HOUR = '24';
-  const realDay = Date.prototype.getUTCDay;
-  Date.prototype.getUTCDay = function () { return 3; };
-  try {
-    await env.ORDERS.delete('dispatch:last');
-    const w = await load();
-    const jobs = []; await w.scheduled({ cron: '15 6,12,18,0 * * *', scheduledTime: Date.now() }, env, { waitUntil: (p) => jobs.push(p) });
-    const out = await jobs[0];
-    assert.match(String(out.dispatch.skipped || ''), /business hours/, JSON.stringify(out.dispatch));
-    assert.equal(fired.length, 0);
-    assert.equal(await env.ORDERS.get('dispatch:last'), null, 'a skipped hour costs no write');
-  } finally {
-    globalThis.fetch = saved; delete env.GH_DISPATCH_TOKEN; delete env.GH_REPO; delete env.DISPATCH_FROM_HOUR;
-    Date.prototype.getUTCDay = realDay;
-  }
+test('2026-12-29 certification: no autonomous discovery, dispatch or cold-outreach tick', async () => {
+  const disc = await call('/api/discover', { confirm: true, headers: { 'x-tapstall-admin': SECRET } });
+  assert.equal(disc.status, 404, 'discovery status route removed: ' + disc.text);
+  const run = await call('/api/discover/run', { method: 'POST', confirm: true, headers: { 'x-tapstall-admin': SECRET }, body: {} });
+  assert.equal(run.status, 404, 'discovery run route removed');
+  const w = await load();
+  const jobs = [];
+  await w.scheduled({ cron: '5 * * * *', scheduledTime: Date.now() }, env, { waitUntil: (p) => jobs.push(p) });
+  const out = await jobs[0];
+  assert.equal(out.outreach, undefined, 'no outreach tick: ' + JSON.stringify(out));
+  assert.equal(out.discovery, undefined, 'no discovery pass');
+  assert.equal(await env.ORDERS.get('dispatch:last'), null, 'no GitHub hunt/outreach dispatch state');
 });
 
 test('v2.1.0 quota: lead keys carry list metadata, and an idle press tick does not rewrite press:last', async () => {
@@ -5042,52 +4937,8 @@ test('the settlement statement, the event log and the vetting gate work through 
  * a page. The pass reaches the public internet, so the fetcher is stubbed and the switch that the
  * harness leaves off is turned on for the length of these tests only.
  */
-const DISC_RSS = [
-  '<?xml version="1.0"?><rss><channel>',
-  '<item><title>Harare Web Studio | Design and hosting</title><link>https://harareweb.example/about</link>',
-  '<description>We build restaurant websites in Zimbabwe</description></item>',
-  // the host filter: a social platform is a conversation, not a business to file
-  '<item><title>Some agency</title><link>https://www.facebook.com/someagency/posts/1</link><description>x</description></item>',
-  '</channel></rss>',
-].join('');
-const DISC_PAGE = [
-  '<html><head><title>Harare Web Studio</title></head><body>',
-  '<h1>Websites for restaurants</h1>',
-  '<a href="mailto:hello@harareweb.example">Email us</a>',
-  '<a href="https://wa.me/263771112223">WhatsApp</a>',
-  '<p>Call +263 77 111 2223</p>',
-  '<a class="btn" href="/quote">Get a quote</a>',
-  '</body></html>',
-].join('');
-
-// the file-wide stub (menu sheet + the real network) is the default state to come back to; a
-// discovery test that left its own stub in place would silently feed later tests fake pages
-const realFetchStub = () => async (u, init) => (String(u).includes('stub/menu.csv')
-  ? new Response(MENU, { headers: { 'content-type': 'text/csv' } })
-  : realFetch(u, init));
-
-// The plan reads the map first for the segments OpenStreetMap can describe, so a pass sees two
-// sources: Overpass (structured, local by bbox) and Bing RSS (a phrase). Both are stubbed here, and
-// the same business coming from both must still be one lead.
-const DISC_OVERPASS = { elements: [
-  { type: 'node', id: 9001, tags: { name: 'Harare Web Studio', office: 'company', phone: '+263 77 111 2223',
-    website: 'https://harareweb.example/about', email: 'hello@harareweb.example' } },
-  { type: 'node', id: 9002, tags: { name: 'A Dot With No Contact', office: 'company' } },
-  { type: 'node', id: 9003, tags: { name: 'Wix', office: 'company', phone: '+263 77 999 0000' } },
-] };
-
-function stubDiscovery(rss = DISC_RSS, page = DISC_PAGE) {
-  const seen = [];
-  globalThis.fetch = async (u, init) => {
-    const url = String(u);
-    seen.push(url);
-    if (url.includes('overpass-api.de')) return new Response(JSON.stringify(DISC_OVERPASS), { headers: { 'content-type': 'application/json' } });
-    if (url.includes('bing.com/search')) return new Response(rss, { headers: { 'content-type': 'application/rss+xml' } });
-    if (url.includes('harareweb.example')) return new Response(page, { headers: { 'content-type': 'text/html' } });
-    return new Response('gone', { status: 404 });
-  };
-  return seen;
-}
+// 2026-12-29 certification: the discovery fetch stubs left with the hunter; the two
+// queue readers below stay for the (manual) partner-application test.
 const discLeads = () => [...env.ORDERS._map.keys()].filter((k) => k.startsWith('lead:')).map((k) => JSON.parse(env.ORDERS._map.get(k).value));
 const discState = () => JSON.parse(env.ORDERS._map.get('disc:state')?.value || '{}');
 const adminHeaders = { 'x-tapstall-admin': 'test-secret', 'x-tapstall-confirm': '1' };
@@ -5171,89 +5022,6 @@ test('1.8.0 the statement is a page a shop can hand over — its own money, and 
   assert.equal(dash.status, 200);
   assert.match(dash.text, /settleLn/, 'the dashboard carries the door');
   assert.match(dash.text, /\/settle'/, 'pointed at the page, built from the store name');
-});
-
-test('1.7.1 discovery is a door with a lock: the queue and its budget are admin-only', async () => {
-  const locked = await call('/api/discover');
-  assert.equal(locked.status, 401, 'no secret, no view of the pipeline');
-  const unconfirmed = await call('/api/discover', { headers: { 'x-tapstall-admin': 'test-secret' } });
-  assert.equal(unconfirmed.status, 403, 'and a run needs the confirm header, like every other write');
-
-  const st = await call('/api/discover', { headers: adminHeaders });
-  assert.equal(st.status, 200, st.text);
-  const order = st.json.targets.map((t) => t.key);
-  assert.deepEqual(order, ['agencies', 'accountants', 'pos_resellers', 'associations', 'social_merchants'],
-    'the page a person reads ranks targets in the playbook’s order: ' + order.join(' > '));
-  assert.deepEqual(st.json.targets.map((t) => t.rank), [1, 2, 3, 4, 5], 'rank is a number, not a position in a template');
-  assert.ok(st.json.targets.every((t) => t.queries > 0), 'every target still has live queries behind it');
-  assert.equal(st.json.budget.per_day_writes, 20, 'the day’s ceiling is data, not a mood');
-  assert.match(st.json.note, /never sends/, 'the page states the rule it keeps');
-});
-
-test('1.7.1 a cron pass fills the queue by itself: ranked segments, page evidence, no send', async () => {
-  env.DISCOVERY = 'on';        // the switch the harness leaves off so no other test needs Bing awake
-  const seen = stubDiscovery();
-  const before = discLeads().length;
-  const r = await call('/api/discover/run', { method: 'POST', body: { perRun: 2, limit: 4, countries: ['ZW'] }, headers: adminHeaders });
-  globalThis.fetch = realFetchStub();
-  assert.equal(r.status, 200, r.text);
-  assert.ok(r.json.ran >= 1, 'queries actually ran: ' + r.json.ran);
-  assert.ok(r.json.added >= 1, 'and at least one lead was filed: ' + JSON.stringify(r.json));
-  assert.ok(seen.some((u) => u.includes('overpass-api.de') || u.includes('bing.com/search')),
-    'through a keyless public source, and it fetched something: ' + seen.slice(0, 3).join(' '));
-
-  const leads = discLeads();
-  assert.equal(leads.length, before + r.json.added, 'the count the response reports is the count in the queue');
-  const web = leads.find((l) => l.business === 'Harare Web Studio');
-  assert.ok(web, 'the agency arrived named, not as a URL: ' + JSON.stringify(leads.map((l) => l.business)));
-  assert.equal(web.segment, 'agencies', 'filed in the segment the playbook ranks first');
-  assert.equal(web.email, 'hello@harareweb.example', 'with the address that is on the page');
-  assert.equal(web.phone, '263771112223', 'and the number that is on the page');
-  assert.equal(web.source_url, 'https://harareweb.example/about', 'and the page the hook came from, checkable');
-  assert.ok(r.json.rejected, 'the pass reports what it refused rather than padding the queue: ' + JSON.stringify(r.json.rejected));
-  assert.equal(web.evidence.page_checked, true);
-  assert.match(web.hook || web.note, /quote|order|WhatsApp|price/i, 'the hook is a sentence a seller can open with');
-  assert.ok(['research_hold', 'queued'].includes(web.status), 'filed as work for a seller, never as a conversation: ' + web.status);
-  assert.ok(!/contacted|messaged|sent/i.test(web.status || ''), 'discovery does not claim a lead');
-  assert.ok(!JSON.stringify(web).includes('facebook.com'), 'a social post is not a business');
-
-  // nothing was sent: no outbox, no message queue, nothing addressed
-  const outKeys = [...env.ORDERS._map.keys()].filter((k) => /^(send|outbox|msg|email):/.test(k));
-  assert.deepEqual(outKeys, [], 'a discovery pass writes leads and nothing else: ' + outKeys.join(','));
-
-  // idempotent per day: the same day does not run twice inside the scheduler
-  const tick = await call('/__selftest?scheduled=1');
-  assert.equal(tick.status, 200);
-  const firstDay = discState().day;
-  const tick2 = await call('/__selftest?scheduled=1');
-  assert.equal(tick2.status, 200);
-  assert.equal(discState().day, firstDay, 'the cron is one pass a day, keyed on the day it wrote');
-});
-
-test('1.7.1 the same candidate is not filed twice, and the do-not-contact ledger wins', async () => {
-  env.DISCOVERY = 'on';
-  const before = discLeads().length;
-  const stateBefore = discState();
-  await env.ORDERS.delete('disc:state');       // a second forced pass over the same queries
-  stubDiscovery();
-  const again = await call('/api/discover/run', { method: 'POST', body: { perRun: 2, limit: 4, countries: ['ZW'] }, headers: adminHeaders });
-  globalThis.fetch = realFetchStub();
-  assert.equal(again.status, 200, again.text);
-  assert.equal(again.json.added, 0, 'the same page seen twice is one lead: ' + JSON.stringify(again.json));
-  assert.equal(discLeads().length, before, 'the queue did not grow by a duplicate');
-
-  // a human marked this address do-not-contact; the cron must not refill it
-  const email = 'stop@harareweb.example';
-  await env.STORES.put('Lead:' + email, '1');
-  await env.ORDERS.delete('disc:state');
-  const dncLeadsBefore = discLeads().length;
-  stubDiscovery(DISC_RSS, DISC_PAGE.replace('hello@harareweb.example', email));
-  const dnc = await call('/api/discover/run', { method: 'POST', body: { perRun: 2, limit: 4, countries: ['ZW'] }, headers: adminHeaders });
-  globalThis.fetch = realFetchStub();
-  assert.equal(dnc.status, 200, dnc.text);
-  assert.equal(dnc.json.added, 0, 'a do-not-contact address is never filed again: ' + JSON.stringify(dnc.json));
-  assert.equal(discLeads().length, dncLeadsBefore, 'and nothing was stored for it');
-  assert.ok(discState().added_today >= 0 && stateBefore.day, 'state still reports the pass honestly');
 });
 
 test('1.7.1 a partner application files itself into the top segment, once, and is metered', async () => {
@@ -5345,104 +5113,6 @@ test('plain http is redirected to https before any route is reached, and HSTS is
     'HSTS is present, so a browser stops trying http at all');
 });
 
-test('outreach v2: a real reply to the link-free first touch gets the link once, in-thread, from the same box', async () => {
-  const sent = armMail();
-  env.OUTREACH_WINDOW = 'always';
-  env.MAIL_TEST_FETCH = async () => new Response(JSON.stringify({ Status: 0, Answer: [{ type: 15, data: '10 mx.bulawayobakes.co.zw.' }] }));
-  try {
-    const ing = await call('/api/leads/ingest', { method: 'POST', confirm: true, headers: { 'x-tapstall-admin': SECRET }, body: { leads: [
-      { business: 'Bulawayo Bakes', email: 'hello@bulawayobakes.co.zw', phone: '263771230001', source_url: 'https://bulawayobakes.co.zw/order',
-        note: 'WhatsApp to order, EcoCash accepted', country: 'ZW', segment: 'social_merchants', seller_code: '' },
-    ] } });
-    assert.equal(ing.status, 200, ing.text);
-    let id = '';
-    for (const [k, v] of env.ORDERS._map) {
-      if (!k.startsWith('lead:')) continue;
-      const l = JSON.parse(v.value || v);
-      if (l.business === 'Bulawayo Bakes') { l.seller_code = ''; id = l.id; await env.ORDERS.put(k, JSON.stringify(l), { metadata: { s: l.status, e: 1, k: 0, t: 0, p: 9, f: '', ls: '' } }); }
-    }
-    const w = await load();
-    const tick = async () => { const jobs = []; await w.scheduled({ cron: '5 * * * *', scheduledTime: Date.now() }, env, { waitUntil: (p) => jobs.push(p) }); return (await jobs[0]).outreach; };
-    const o1 = await tick();
-    assert.ok(o1.sent >= 1, JSON.stringify(o1));
-    const t1 = sent.find((m) => m.to === 'hello@bulawayobakes.co.zw');
-    assert.ok(t1, 'T1 went to the bakery');
-    assert.doesNotMatch(mailBody(t1), /https?:\/\//);
-    const lead = await env.ORDERS.get('lead:' + id, 'json');
-    assert.equal(lead.touches, 1);
-    const r = await call('/api/leads/act', { method: 'POST', body: { code: 'owner', key: SECRET, id, action: 'replied', sender: lead.last_sender } });
-    assert.equal(r.status, 200, r.text);
-    assert.equal((await env.ORDERS.get('lead:' + id, 'json')).link_owed, true);
-    const before = sent.length;
-    await tick();
-    const lk = sent.slice(before).find((m) => m.to === 'hello@bulawayobakes.co.zw');
-    assert.ok(lk, 'the link answer went out');
-    assert.match(mailBody(lk), /\/onboard/);
-    assert.ok(lk.mime.includes('In-Reply-To: ' + lead.first_msgid), 'in the same thread');
-    assert.equal(lk.from, lead.last_sender, 'from the same box');
-    assert.doesNotMatch(lk.mime, /^List-Unsubscribe/m, 'an answer to their reply, not a cold message');
-    const after = await env.ORDERS.get('lead:' + id, 'json');
-    assert.equal(after.link_owed, false, 'once: nothing is owed any more');
-    assert.equal(after.status, 'replied', 'the conversation is the owner\'s now');
-  } finally { disarmMail(); delete env.OUTREACH_WINDOW; delete env.MAIL_TEST_FETCH; }
-});
-
-test('2026-11-06 step 4: a harvested lead abroad gets its own language and wallet; its T2 waits for the guide, then carries it', async () => {
-  const sent = armMail();
-  env.OUTREACH_WINDOW = 'always';
-  let guideUp = false;
-  const fakePdf = '%PDF-1.7\n' + 'x'.repeat(4000);
-  env.MAIL_TEST_FETCH = async (u) => String(u).endsWith('.pdf')
-    ? (guideUp && /fake-proof-of-payment-es\.pdf$/.test(String(u)) ? new Response(fakePdf) : new Response('no', { status: 404 }))
-    : new Response(JSON.stringify({ Status: 0, Answer: [{ type: 15, data: '10 mx.example.' }] }));
-  try {
-    const ing = await call('/api/leads/ingest', { method: 'POST', confirm: true, headers: { 'x-tapstall-admin': SECRET }, body: { leads: [
-      { business: 'Panaderia Rosa', email: 'ventas@panaderiarosa.com.pe', website: 'https://panaderiarosa.com.pe', source_url: 'https://panaderiarosa.com.pe/',
-        country: 'PE', source: 'crux-harvest', evidence: { has_whatsapp: true, has_order_button: true, page_checked: true }, signals: ['payment_friction'],
-        note: 'Site: orders over WhatsApp; mentions yape, plin' },
-      { business: 'Duka Hold', email: 'info@dukahold.co.ke', website: 'https://dukahold.co.ke', source_url: 'https://dukahold.co.ke/',
-        country: 'KE', source: 'crux-harvest', evidence: { has_whatsapp: true, has_order_button: true, page_checked: true }, signals: ['payment_friction'],
-        note: 'Site: orders over WhatsApp; mentions m-pesa' },
-    ] } });
-    assert.equal(ing.status, 200, ing.text);
-    let pe, ke;
-    for (const [k, v] of env.ORDERS._map) {
-      if (!k.startsWith('lead:')) continue;
-      const l = JSON.parse(v.value || v);
-      if (l.business === 'Panaderia Rosa' || l.business === 'Duka Hold') {
-        l.seller_code = ''; await env.ORDERS.put(k, JSON.stringify(l));
-        if (l.country === 'PE') pe = l; else ke = l;
-      }
-    }
-    assert.equal(pe.status, 'queued', 'the harvest evidence passes the Worker gate: ' + JSON.stringify(pe.signals));
-    const held = await call('/api/leads/act', { method: 'POST', body: { code: 'owner', key: SECRET, id: ke.id, action: 'hold', note: 'recheck 2026-11: no trigger on the site' } });
-    assert.equal(held.status, 200, held.text);
-    assert.equal((await env.ORDERS.get('lead:' + ke.id, 'json')).status, 'research_hold', 'hold is back to research');
-    assert.equal(await env.STORES.get('Lead:' + ke.email), null, 'and never a stop: no do-not-contact entry');
-    const w = await load();
-    const tick = async () => { const jobs = []; await w.scheduled({ cron: '5 * * * *', scheduledTime: Date.now() }, env, { waitUntil: (p) => jobs.push(p) }); return (await jobs[0]).outreach; };
-    const o1 = await tick();
-    const t1 = sent.find((m) => m.to === pe.email);
-    assert.ok(t1, 'the Peruvian bakery is written to: ' + JSON.stringify(o1));
-    assert.ok(!sent.some((m) => m.to === ke.email), 'a held lead is not');
-    const b1 = mailBody(t1);
-    assert.match(b1, /reciben pedidos por WhatsApp y aceptan Yape y Plin/, 'Spanish, with what the site itself showed');
-    assert.match(b1, /su propia cuenta de Yape/);
-    assert.doesNotMatch(b1, /https?:\/\/|EcoCash|PayShap|centavo/);
-    const lead = await env.ORDERS.get('lead:' + pe.id, 'json');
-    assert.equal(lead.status, 'contacted');
-    await env.ORDERS.put('lead:' + pe.id, JSON.stringify({ ...lead, next_follow_at: new Date(Date.now() - 6e4).toISOString() }));
-    const before = sent.length;
-    const o2 = await tick();
-    assert.ok(!sent.slice(before).some((m) => m.to === pe.email), 'no T2 without its guide');
-    assert.equal(o2.guide_wait, 1, JSON.stringify(o2));
-    assert.equal((await env.ORDERS.get('lead:' + pe.id, 'json')).touches, 1, 'the lead keeps its place');
-    guideUp = true;
-    const o3 = await tick();
-    const t2 = sent.slice(before).find((m) => m.to === pe.email);
-    assert.ok(t2, 'T2 goes once the guide is there: ' + JSON.stringify(o3));
-    assert.match(t2.mime, /filename="tapstall-guide-es\.pdf"/);
-    assert.match(t2.mime, /application\/pdf/);
-    assert.equal((await env.ORDERS.get('lead:' + pe.id, 'json')).touches, 2);
-  } finally { disarmMail(); delete env.OUTREACH_WINDOW; delete env.MAIL_TEST_FETCH; }
-});
+// 2026-12-29 certification: the outreach-v2 reply-link and harvested-lead language tests
+// left with the engine (cold compose, guide PDFs, in-thread link replies). Manual
+// contacted/replied recording in /api/leads/act is covered by the sellers test above.
