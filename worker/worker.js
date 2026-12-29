@@ -59,8 +59,9 @@ import {
   genPin, pinRecord, pinOk, pinMiss, validPin, PIN_NORMALIZE, PIN_ITER,
   leadsHuntToday,
   cardApply, CARD_KEY_RE, meshFanOut, TSDB_SCHEMA, TSDB_LEAD_UPSERT, tsdbLeadCols, tsdbIndexRow, leadCc } from './core.js';
+import { provisionTenants, poolCounts, claimTenant, reapUnclaimed } from './tenants.js';
 
-const VERSION = '2.8.0';
+const VERSION = '2.9.0';   // 2.9.0 (2026-12-29): tenant pre-provisioning pools — admin-provisioned store shells claimed at sign-up (worker/tenants.js); an empty pool falls back to create-on-demand.
 const FREE_DAYS = 60;
 const PRICE_USD = 60;
 // MAX_ORDERS_KEPT lives in core.js beside the row itself, so a cap and a row cannot drift apart.
@@ -296,7 +297,7 @@ async function route(req, url, env, ctx) {
   if ((m = p.match(/^\/s\/([a-z0-9][a-z0-9-]{1,30})$/))) return storePage(url, env, m[1]);
   if ((m = p.match(/^\/s\/([a-z0-9][a-z0-9-]{1,30})\/config\.json$/))) {
     const st = await getStore(env, m[1], { cache: true });
-    return st ? json({ ok: true, store: publicStore(st, await railsCatalog(env)) }, 200, { 'Cache-Control': 'public, max-age=30, s-maxage=60' })
+    return st && st.tenant_pool?.state !== 'unclaimed' ? json({ ok: true, store: publicStore(st, await railsCatalog(env)) }, 200, { 'Cache-Control': 'public, max-age=30, s-maxage=60' })
       : json({ ok: false, error: 'no_store' }, 404, { 'Cache-Control': 'public, max-age=30' });
   }
   // The written pages. `@ORIGIN@` is stamped here rather than at build time so the
@@ -491,6 +492,7 @@ async function route(req, url, env, ctx) {
     return opsGate(req, env, () => opsRailsRead(env));
   }
   if (p === '/ops/api/sellers') return opsGate(req, env, () => opsSellers(req, env));
+  if (p === '/ops/api/tenants') return opsGate(req, env, () => opsTenants(req, env));
   if (p === '/ops/api/leads') return opsGate(req, env, async () => {
     const leads = await listLeads(env, { limit: 500 });
     const by_status = {};
@@ -512,7 +514,9 @@ async function route(req, url, env, ctx) {
 /* ------------------------------------------------------------- store page */
 async function storePage(url, env, handle) {
   const st = await getStore(env, handle, { cache: true });
-  if (!st) return html(notFoundPage(handle), 404, NOINDEX);
+  // An unclaimed tenant shell has no storefront: its handle is unguessable, and
+  // even a guessed one answers like a shop that does not exist.
+  if (!st || st.tenant_pool?.state === 'unclaimed') return html(notFoundPage(handle), 404, NOINDEX);
   // The term state is already on the store document (`suspended` +
   // `suspended_at`); a second `term:` read on every storefront view bought
   // nothing but another billed KV read and a second write on every suspend.
@@ -1414,8 +1418,6 @@ async function register(req, url, env) {
   }
   const b = await req.json().catch(() => null);
   if (!b) return json({ ok: false, error: 'bad json' }, 400);
-  const handle = slug(String(b.handle || b.shop_name || '')).slice(0, 30);
-  if (!validHandle(handle)) return json({ ok: false, error: 'handle: 2-30 chars, lowercase a-z 0-9 and dashes' }, 422);
   if (!b.shop_name) return json({ ok: false, error: 'shop_name required' }, 422);
   // A Google Sheet is one way to stock a shelf, not a precondition of trading: a
   // merchant who types their items into the dashboard opens the same store with the
@@ -1424,7 +1426,51 @@ async function register(req, url, env) {
   const fed = String(b.feed_url || '').trim();
   if (fed && !/^https?:\/\//.test(fed)) return json({ ok: false, error: 'feed_url must be a public Google Sheet link — or leave it blank and type your items in the dashboard' }, 422);
   if (!digits(b.whatsapp || b.phone || '')) return json({ ok: false, error: 'WhatsApp number required (with country code)' }, 422);
-  if (await getStore(env, handle)) return json({ ok: false, error: 'handle already taken — try another, or use your renew link' }, 409);
+  // 2026-12-29 tenant pools: a sign-up may carry a claim reference (tenant_payer_ref —
+  // the Whop payment id, or a signup id the onboarding flow minted) and an optional
+  // tenant_tier ('demo' | 'paid', default 'paid'). One of the pre-provisioned shells is
+  // claimed and stamped with this sign-up's identity — one KV update instead of building
+  // the store mid-request. An empty pool, or any pool failure, falls back to creating
+  // the store exactly as before: the pool can never break sign-up. Without a claim
+  // reference nothing changes at all, including the handle rules those shops live by.
+  const tenantRef = String(b.tenant_payer_ref || '').slice(0, 120);
+  let poolClaim = null;
+  if (tenantRef) {
+    try {
+      const c = await claimTenant(env, {
+        tier: b.tenant_tier === 'demo' ? 'demo' : 'paid',
+        payerRef: tenantRef,
+        fields: {
+          shop_name: String(b.shop_name).slice(0, 60),
+          tagline: String(b.tagline || '').slice(0, 140),
+          whatsapp: digits(b.whatsapp || b.phone).replace(/\D/g, '').slice(0, 15),
+          location: String(b.location || '').slice(0, 90),
+          owner_email: isEmail(b.owner_email) ? b.owner_email : '',
+          feed_url: fed.slice(0, 400),
+          business_type: STOREFRONT_TEMPLATES[String(b.business_type || '')] ? String(b.business_type) : 'general',
+          currency: String(b.currency || 'USD').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 3),
+          logo: cleanImg(b.logo, ''),
+          hours: String(b.hours || '').slice(0, 60),
+        },
+      });
+      if (c && c.ok) poolClaim = c;
+    } catch (e) { poolClaim = null; }
+  }
+  if (poolClaim && poolClaim.reused) {
+    // Idempotent retry: the same claim reference always resolves to the same store,
+    // and its PIN was shown once, when the sign-up first completed — never again.
+    return json({
+      ok: true, reused: true, handle: poolClaim.handle,
+      store_url: `${url.origin}/s/${poolClaim.handle}`, key: poolClaim.handle,
+      free_until: new Date(poolClaim.store.paid_until).toISOString(),
+      note: 'This sign-up was already completed: your store is live — sign in with the PIN shown the first time. Lost it? “I lost my PIN” on the sign-in screen sends a reset link.',
+    }, 200);
+  }
+  const handle = poolClaim ? poolClaim.handle : slug(String(b.handle || b.shop_name || '')).slice(0, 30);
+  if (!poolClaim) {
+    if (!validHandle(handle)) return json({ ok: false, error: 'handle: 2-30 chars, lowercase a-z 0-9 and dashes' }, 422);
+    if (await getStore(env, handle)) return json({ ok: false, error: 'handle already taken — try another, or use your renew link' }, 409);
+  }
 
   // Seller attribution is a fact about the link the merchant arrived on, judged once, here at
   // birth: a code that names no active seller attributes nothing, and no later edit can move a
@@ -1488,12 +1534,21 @@ async function register(req, url, env) {
     seller_code: sellerCode || undefined,
     seller_at: sellerCode ? new Date().toISOString() : undefined,
   };
+  if (poolClaim) {
+    // A claimed shell keeps its pool bookkeeping (tier, precreated_at, claimed_at, the
+    // claim reference) and the tier's terms — a demo shop lives demo days, not the
+    // free60 trial every self-serve sign-up gets.
+    st.tenant_pool = poolClaim.store.tenant_pool;
+    st.plan = poolClaim.store.plan;
+    st.term_days = poolClaim.store.term_days;
+    st.paid_until = poolClaim.store.paid_until;
+  }
   st.renew_url = `${url.origin}/renew/${renewToken}`;
   /* The merchant's whole way in, created here and shown once: a key (their store
      name, already public in the storefront URL) and a six-digit PIN that exists in
      this response and the welcome email and nowhere else. Nothing about signing in
      expires, so nothing about it can go stale in an inbox or be mangled by a mailer. */
-  const pin = genPin();
+  const pin = poolClaim ? poolClaim.pin : genPin();   // a claimed shell's PIN was minted at claim time; shown here, once
   st.pin = await pinRecord(pin);
   await writeStore(env, st);
   memDelPrefix('listkeys:');
@@ -1521,6 +1576,7 @@ async function register(req, url, env) {
   return json({
     ok: true, handle,
     ...(st.seller_code ? { seller_code: st.seller_code } : {}),
+    ...(poolClaim ? { tenant_claimed: true } : {}),
     store_url: `${url.origin}/s/${handle}`,
     key: handle, pin, renew_url: st.renew_url, verify_sent,
     pin_note: 'Show this PIN to nobody. Change it inside the dashboard any time; if it is lost, “I lost my PIN” on the sign-in screen emails a reset link to your address (or, with no email, takes your WhatsApp number and this renew link) — no operator, no waiting. Keep the renew link private.',
@@ -1554,7 +1610,7 @@ async function lookup(url, env) {
   // dashboard link (and with it every buyer name and number) from a shell.
   const handle = slug(url.searchParams.get('handle') || '');
   const st = await getStore(env, handle);
-  if (!st) return json({ ok: false, error: 'not found' }, 404);
+  if (!st || st.tenant_pool?.state === 'unclaimed') return json({ ok: false, error: 'not found' }, 404);
   return json({
     ok: true,
     store: {
@@ -2104,6 +2160,13 @@ async function runCron(env) {
     // regardless, so a flag lost to a race delays mail by hours, never loses it.
     try { out.mailq = await mailDrain(env, 3, { full: true }); } catch (e) { out.mailq = { error: String(e && e.message || e).slice(0, 120) }; }
     try { out.lead_meta = await leadMetaBackfill(env, 60); } catch (e) { out.lead_meta = { error: String(e && e.message || e).slice(0, 120) }; }
+    // 2026-12-29 tenant pools: stale unclaimed demo shells are reaped nightly; paid
+    // shells are never reaped by a timer. The counts ride along so a draining paid
+    // pool is visible in the sweep output before it empties.
+    try {
+      const reaped = await reapUnclaimed(env, { tier: 'demo' });
+      out.tenant_pool = { demo_reaped: reaped.reaped, pools: await poolCounts(env) };
+    } catch (e) { out.tenant_pool = { error: String(e && e.message || e).slice(0, 120) }; }
   }
   const watch = [];                                  // shops that asked for the chain reader
   const summary = { total: 0, live: 0, suspended: 0, expiring: [] };
@@ -2113,6 +2176,10 @@ async function runCron(env) {
     const list = await env.STORES.list({ prefix: 'store:', cursor });
     quotaNote('lists', 'operator');
     for (const k of (list.keys || [])) {
+      // An unclaimed tenant shell is not a shop: no expiry walk, no notices, no
+      // suspension (its paid_until is 0 by design). Judged from metadata, so
+      // skipping it costs no document read; the nightly reap owns its lifecycle.
+      if (k.metadata && k.metadata.pool) continue;
       out.checked++; summary.total++;
       const handle = String(k.name).slice('store:'.length);
       const action = storeMetaAction(k.metadata, Date.now());
@@ -2126,6 +2193,7 @@ async function runCron(env) {
       out.read_docs++;
       const st = await getStore(env, handle, { fresh: true });
       if (!st) continue;
+      if (st.tenant_pool?.state === 'unclaimed') continue;   // a shell without its metadata flag (legacy shape): still not a shop
       if (action === 'legacy') {
         const left0 = ((st.paid_until || 0) - Date.now()) / 864e5;
         if (st.suspended) summary.suspended++;
@@ -5616,7 +5684,7 @@ async function boardInputs(env) {
   const handles = (await listKeys(env.STORES, 'store:', 1000)).map((k) => k.slice('store:'.length)).filter(Boolean);
   const stores = [];
   for (const h of handles) {
-    try { const st = await getStore(env, h); if (st) stores.push(st); } catch (e) { void e; }
+    try { const st = await getStore(env, h); if (st && st.tenant_pool?.state !== 'unclaimed') stores.push(st); } catch (e) { void e; }   // unclaimed shells are inventory, not shops on the board
   }
   const sales = await listSales(env);
   return { sellers, stores, sales };
@@ -5639,6 +5707,34 @@ async function sellerRedirect(url, env, codeIn, mode) {
   } else sellerClickBuf.set(code, n);
   return redirect(url.origin + landing + '?ref=' + code);
 }
+async function opsTenants(req, env) {
+  // 2026-12-29 tenant pools: the ops door for pre-provisioned shells. GET reads the
+  // pool counts; POST (confirm header, like every lever here) provisions a batch or
+  // reaps. Provisioning writes shells through writeStore so their list metadata
+  // carries the pool flag from the first write.
+  if (req.method !== 'POST') {
+    return json({ ok: true, pools: await poolCounts(env),
+      note: 'Pre-provisioned store shells, claimed by sign-ups carrying tenant_payer_ref. “unclaimed” are ready to assign; everyone else is created on demand exactly as before.' },
+      200, { 'Cache-Control': 'no-store' });
+  }
+  if ((reqHeader(req, 'x-tapstall-confirm') || '') !== '1') return json({ ok: false, error: 'missing x-tapstall-confirm header' }, 403);
+  const b = await readBody(req).catch(() => ({}));
+  const tier = (b.tier === 'demo' || b.tier === 'paid') ? b.tier : '';
+  if (!tier) return json({ ok: false, error: 'tier must be demo or paid' }, 422);
+  if (b.action === 'provision') {
+    const count = Math.min(100, Math.max(0, Math.floor(Number(b.count) || 0)));
+    if (!count) return json({ ok: false, error: 'count required (1-100)' }, 422);
+    const r = await provisionTenants(env, { tier, count, hooks: { persistStore: (e, st) => writeStore(e, st) } });
+    return json({ ok: true, action: 'provision', tier, made: r.made, pools: await poolCounts(env) }, 200, { 'Cache-Control': 'no-store' });
+  }
+  if (b.action === 'reap') {
+    const r = await reapUnclaimed(env, { tier, force: b.force === true });
+    return json({ ok: true, action: 'reap', tier: r.tier, reaped: r.reaped, remaining: r.remaining,
+      ...(r.skipped ? { skipped: r.skipped } : {}), pools: await poolCounts(env) }, 200, { 'Cache-Control': 'no-store' });
+  }
+  return json({ ok: false, error: 'action must be provision or reap' }, 422);
+}
+
 async function opsSellers(req, env) {
   if (req.method !== 'POST') {
     const { sellers, stores, sales } = await boardInputs(env);
@@ -6036,11 +6132,12 @@ async function writeDigest(env, sweep) {
     for (const x of sweep.expiring || []) expiring.push(x);
   } else {
     const handles = (await listKeys(env.STORES, 'store:', 1000)).map((k) => k.slice('store:'.length)).filter(Boolean);
-    total = handles.length;
     for (const h of handles) {
       try {
         const st = await getStore(env, h);
-        if (!st) continue;
+        // Unclaimed tenant shells are inventory, not shops: they count nowhere.
+        if (!st || st.tenant_pool?.state === 'unclaimed') continue;
+        total++;
         const left = ((st.paid_until || 0) - now) / 864e5;
         if (st.suspended) suspended++;
         else if (left > 0) { live++; if (left <= 14) expiring.push({ handle: h, left_days: Math.ceil(left) }); }
@@ -6659,6 +6756,52 @@ export class TsDb {
       const r = this.all('SELECT wallet, cc, verdict, COUNT(*) AS refs, SUM(n) AS checks, SUM(CASE WHEN n > 1 THEN 1 ELSE 0 END) AS repeats FROM ledger '
         + "WHERE (? = '' OR first_at >= ?) GROUP BY wallet, cc, verdict ORDER BY checks DESC LIMIT 500", since, since);
       return { rows: r.map((x) => ({ wallet: x.wallet, cc: x.cc, verdict: x.verdict, refs: Number(x.refs), checks: Number(x.checks), repeats: Number(x.repeats) })) };
+    }
+    // 2026-12-29 tenant pools: claims are serialized by this object, so a shell can
+    // never be handed to two sign-ups at once (the KV index race the pilot accepted).
+    if (op === 'pool.add') {
+      let n = 0;
+      for (const h of (Array.isArray(b.handles) ? b.handles : []).slice(0, 200)) {
+        const handle = String((h && h.handle) || '').slice(0, 40);
+        if (!handle) continue;
+        this.sql.exec('INSERT OR IGNORE INTO pool (handle, tier, state, created_at) VALUES (?, ?, ?, ?)',
+          handle, String((h && h.tier) || '').slice(0, 10), 'unclaimed', Number(h && h.created_at) || 0);
+        n++;
+      }
+      return { n };
+    }
+    if (op === 'pool.take') {
+      const tier = String(b.tier || ''), ref = String(b.ref || ''), now = Number(b.now) || 0;
+      const prior = ref ? this.all("SELECT handle FROM pool WHERE state = 'claimed' AND ref = ?", ref)[0] : null;
+      if (prior) return { handle: prior.handle, reused: true };
+      const row = this.all("SELECT handle FROM pool WHERE tier = ? AND state = 'unclaimed' ORDER BY created_at ASC, handle ASC LIMIT 1", tier)[0] || null;
+      if (!row) return { handle: null };
+      this.sql.exec("UPDATE pool SET state = 'claimed', ref = ?, claimed_at = ? WHERE handle = ? AND state = 'unclaimed'", ref, now, row.handle);
+      return { handle: row.handle, reused: false };
+    }
+    if (op === 'pool.release') {
+      this.sql.exec("UPDATE pool SET state = 'unclaimed', ref = '', claimed_at = 0 WHERE handle = ? AND state = 'claimed' AND ref = ?",
+        String(b.handle || ''), String(b.ref || ''));
+      return {};
+    }
+    if (op === 'pool.drop') {
+      this.sql.exec('DELETE FROM pool WHERE handle = ?', String(b.handle || ''));
+      return {};
+    }
+    if (op === 'pool.count') {
+      const r = this.all('SELECT tier, state, COUNT(*) AS n FROM pool GROUP BY tier, state');
+      const tiers = { demo: { unclaimed: 0, claimed: 0 }, paid: { unclaimed: 0, claimed: 0 } };
+      for (const x of r) {
+        const t = tiers[String(x.tier)];
+        if (t && (x.state === 'unclaimed' || x.state === 'claimed')) t[x.state] = Number(x.n) || 0;
+      }
+      return { tiers };
+    }
+    if (op === 'pool.reap') {
+      const tier = String(b.tier || ''), before = Number(b.before) || 0;
+      const rows = this.all("SELECT handle FROM pool WHERE tier = ? AND state = 'unclaimed' AND created_at > 0 AND created_at < ? ORDER BY created_at ASC LIMIT 500", tier, before);
+      for (const x of rows) this.sql.exec('DELETE FROM pool WHERE handle = ?', x.handle);
+      return { handles: rows.map((x) => x.handle) };
     }
     throw new Error('unknown op ' + op);
   }

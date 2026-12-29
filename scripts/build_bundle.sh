@@ -17,7 +17,7 @@ core = open('worker/core.js', encoding='utf-8').read()
 rail = open('worker/rail.js', encoding='utf-8').read()
 mail = open('worker/mail.js', encoding='utf-8').read()
 
-def inline(src, name, needs, target):
+def inline(src, name, needs, target, strip=()):
     """Replace `import { ... } from './<name>.js';` with the module body, exports stripped.
 
     Order matters and is asserted: the selling rail is inlined FIRST because the core import
@@ -30,6 +30,8 @@ def inline(src, name, needs, target):
     assert m, "worker.js must import from './%s.js' (build inlines it)" % name
     body = re.sub(r"^export (const|function|async function)", r"\1", src, flags=re.M)
     body = re.sub(r"/\*[\s\S]*?\*/", "", body.strip(), count=1).strip()
+    for pat in strip:
+        body = re.sub(pat, "", body)
     for need in needs:
         assert need in body, "%s.js lost %s during inlining" % (name, need)
     out = target.replace(m.group(0),
@@ -60,6 +62,14 @@ worker = inline(core, 'core',
     ("function priceOrder", "function parseProducts", "const RAILS", "function publicStore",
      "function adminStore", "const PUBLIC_KEYS", "function issueCap", "function verifyCap", "async function sign"),
     worker)
+# 2026-12-29: tenant pre-provisioning pools (admin-provisioned shells claimed at sign-up),
+# same one-module rule again. Its './core.js' import is stripped — genPin/pinRecord ride
+# the core inline above it, and the tenants import in worker.js sits after the core import
+# for the same ordering reason the rail carries.
+tenants = open('worker/tenants.js', encoding='utf-8').read()
+worker = inline(tenants, 'tenants',
+    ("async function provisionTenants", "async function claimTenant", "async function reapUnclaimed", "const TENANT_TIERS"),
+    worker, strip=(r"import \{[^;]*?\} from '\./core\.js';",))
 out = worker
 
 # The pages ride in the bundle. This is the part that used to be eight KV `put`s per release, and

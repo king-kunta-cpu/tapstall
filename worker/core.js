@@ -90,6 +90,9 @@ export function storeMeta(st) {
     s: s.suspended ? 1 : 0,
     w: s.warned_at ? 1 : 0,
     c: s.crypto_watch ? 1 : 0,
+    // 2026-12-29 tenant pools: an unclaimed shell is not a shop. The flag lets the cron
+    // sweep skip it from metadata alone — no document read, no expiry walk, no notices.
+    ...(s.tenant_pool && s.tenant_pool.state === 'unclaimed' ? { pool: 1 } : {}),
     ...(emails.length ? { e: [...new Set(emails)] } : {}),
   };
 }
@@ -5001,6 +5004,12 @@ export const TSDB_SCHEMA = [
   "CREATE TABLE IF NOT EXISTS ledger (hash TEXT PRIMARY KEY, wallet TEXT NOT NULL DEFAULT '', cc TEXT NOT NULL DEFAULT '', "
     + "verdict TEXT NOT NULL DEFAULT '', store TEXT NOT NULL DEFAULT '', first_at TEXT NOT NULL, last_at TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 1)",
   'CREATE INDEX IF NOT EXISTS ledger_day ON ledger (first_at)',
+  // 2026-12-29 tenant pools: pre-provisioned store shells. Claims are serialized by this
+  // object (single-threaded), so a shell can never be handed to two sign-ups at once —
+  // the race a KV read-modify-write index cannot close.
+  "CREATE TABLE IF NOT EXISTS pool (handle TEXT PRIMARY KEY, tier TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'unclaimed', ref TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL DEFAULT 0, claimed_at INTEGER NOT NULL DEFAULT 0)",
+  'CREATE INDEX IF NOT EXISTS pool_pick ON pool (tier, state, created_at)',
+  "CREATE UNIQUE INDEX IF NOT EXISTS pool_ref ON pool (ref) WHERE state = 'claimed' AND ref <> ''",
 ];
 export const TSDB_LEAD_UPSERT = 'INSERT INTO leads (id, doc, status, has_email, seller, touches, score, next_follow_at, last_sender, link_owed, cc, updated_at) '
   + 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET doc = excluded.doc, status = excluded.status, '
