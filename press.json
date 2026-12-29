@@ -1,0 +1,19 @@
+{
+ "brand": {
+  "name": "Tapstall",
+  "color": [
+   32,
+   64,
+   160
+  ]
+ },
+ "rails": [
+  "hashnode",
+  "pixelfed",
+  "itchio"
+ ],
+ "slots_per_day": 4,
+ "state_file": "press-state.json",
+ "topics_file": "topics.json",
+ "pixelfed_instance": "pixelfed.social"
+}

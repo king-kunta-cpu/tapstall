@@ -1,0 +1,34 @@
+name: press-v2
+on:
+  schedule:
+    - cron: '15 6,10,14,18 * * *'   # 4 slots/day, Harare reader hours
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  press:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: run presskit
+        env:
+          HASHNODE_API_KEY: ${{ secrets.HASHNODE_API_KEY }}
+          HASHNODE_PUBLICATION_ID: ${{ secrets.HASHNODE_PUBLICATION_ID }}
+          PIXELFED_TOKEN: ${{ secrets.PIXELFED_TOKEN }}
+          PIXELFED_INSTANCE: ${{ secrets.PIXELFED_INSTANCE }}
+          ITCH_API_KEY: ${{ secrets.ITCH_API_KEY }}
+          BUTLER_API_KEY: ${{ secrets.BUTLER_API_KEY }}
+          ITCH_USER: ${{ secrets.ITCH_USER }}
+        run: python3 -m presskit --config press.json
+      - name: commit press state back
+        run: |
+          git config user.name "presskit[bot]"
+          git config user.email "presskit@users.noreply.github.com"
+          git add press-state.json || true
+          if ! git diff --cached --quiet; then
+            git commit -m "press: state $(date -u +%FT%TZ)"
+            git push
+          fi
