@@ -15,8 +15,6 @@ jobs:
           python-version: '3.12'
       - name: run presskit
         env:
-          HASHNODE_API_KEY: ${{ secrets.HASHNODE_API_KEY }}
-          HASHNODE_PUBLICATION_ID: ${{ secrets.HASHNODE_PUBLICATION_ID }}
           PIXELFED_TOKEN: ${{ secrets.PIXELFED_TOKEN }}
           PIXELFED_INSTANCE: ${{ secrets.PIXELFED_INSTANCE }}
           ITCH_API_KEY: ${{ secrets.ITCH_API_KEY }}

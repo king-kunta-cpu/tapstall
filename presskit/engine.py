@@ -17,7 +17,7 @@ def run(config, topics, env, dry_run=False, sleep=time.sleep, transport=None):
     journal = Journal(config.get('state_file', 'press-state.json'))
     ctx = {'config': config, 'env': env, 'transport': transport}
     enabled = []
-    for name in config.get('rails', ['hashnode', 'pixelfed', 'itchio']):
+    for name in config.get('rails', ['pixelfed', 'itchio']):
         rail = rails_pkg.by_name(name)
         if rail is None:
             continue

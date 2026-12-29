@@ -111,28 +111,7 @@ class EngineFlowTests(unittest.TestCase):
 
 
 class RailPayloadTests(unittest.TestCase):
-    def test_hashnode_no_publication_parks(self):
-        from presskit.rails.hashnode import HashnodeRail
-        rail = HashnodeRail()
-        def transport(method, url, data, headers):
-            return 200, {'data': {'me': {'publications': {'edges': []}}}}
-        ctx = {'config': {}, 'env': {'HASHNODE_API_KEY': 'k'}, 'transport': transport}
-        with self.assertRaises(RailParked):
-            rail.post({'title': 'T', 'body': 'B'}, ctx)
 
-    def test_hashnode_errors_surfaced(self):
-        from presskit.rails.hashnode import HashnodeRail
-        rail = HashnodeRail()
-        calls = []
-        def transport(method, url, data, headers):
-            calls.append(json.loads(data))
-            if 'publications' in calls[-1]['query']:
-                return 200, {'data': {'me': {'publications': {'edges': [{'node': {'id': 'pub1'}}]}}}}
-            return 200, {'data': None, 'errors': [{'message': 'FORBIDDEN: Publication does not have an active Pro plan'}]}
-        ctx = {'config': {}, 'env': {'HASHNODE_API_KEY': 'k'}, 'transport': transport}
-        with self.assertRaises(RailParked) as cm:
-            rail.post({'title': 'T', 'body': 'B'}, ctx)
-        self.assertIn('Pro plan', str(cm.exception))
 
     def test_pixelfed_payload(self):
         from presskit.rails.pixelfed import PixelfedRail
