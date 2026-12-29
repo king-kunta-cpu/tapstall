@@ -56,16 +56,23 @@ enabled = false
 '''
 # 2026-12-29 certification: the cold-outreach lanes, their enable/daily vars and the postal
 # var were removed with the hunt/outreach engine. Only the owner transactional lane
-# (merchant mail) remains, so MAILBOXES is fixed here and never taken from the environment.
+# (merchant mail) remains: MAILBOXES is still read from the environment when set (the
+# deploy passes the repo variable through), but every lane except owner is dropped here,
+# so a stale CI variable can never re-arm the cold lanes. Lane credentials themselves
+# stay where they belong: GMAIL_OWNER_USER / GMAIL_OWNER_APP_PASSWORD Worker secrets.
+import json
 mailboxes = '[{"id":"owner","provider":"gmail","fromName":"Tapstall","hourly":6}]'
-out += "
-[vars]
-"
+try:
+    _cfg = json.loads(os.environ.get("MAILBOXES") or "[]")
+    _owner = [c for c in _cfg if isinstance(c, dict) and c.get("id") == "owner"]
+    if _owner:
+        mailboxes = json.dumps(_owner)
+except Exception:
+    pass
+out += "\n[vars]\n"
 if origin:
-    out += f'PUBLIC_ORIGIN = "{origin}"
-'
-out += "MAILBOXES = '" + mailboxes + "'
-"
+    out += f'PUBLIC_ORIGIN = "{origin}"\n'
+out += "MAILBOXES = '" + mailboxes + "'\n"
 
 open("wrangler.toml", "w").write(out)
 print("wrangler.toml regenerated for %s" % name)

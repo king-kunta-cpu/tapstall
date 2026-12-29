@@ -132,8 +132,21 @@ test('v2.2.0 gmail lane: provider preset, runner secret names, app-password spac
 
 test('2026-12-29 certification: the generated MAILBOXES carries only the owner transactional lane', async () => {
   const src = (await import('node:fs')).readFileSync(new URL('../scripts/gen_wrangler_toml.py', import.meta.url), 'utf8');
-  assert.match(src, /mailboxes = '\[\{"id":"owner"/, 'owner lane is the only generated lane');
-  assert.doesNotMatch(src, /OUTREACH_LV =|OUTREACH_DAILY =|"gm1"|"gm2"/, 'no outreach vars or cold lanes are generated');
+  assert.match(src, /c\.get\("id"\) == "owner"/, 'gen keeps only the owner lane from the environment');
+  assert.doesNotMatch(src, /OUTREACH_LV =|OUTREACH_DAILY =/, 'no outreach vars are generated');
+  { // functional: a stale MAILBOXES carrying cold lanes still generates owner-only config
+    const { spawnSync } = await import('node:child_process');
+    const fs = await import('node:fs'); const os = await import('node:os'); const path = await import('node:path');
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tapgen-'));
+    try {
+      const r = spawnSync('python3', [new URL('../scripts/gen_wrangler_toml.py', import.meta.url).pathname], { cwd: tmp, encoding: 'utf8',
+        env: { ...process.env, NAME: 'tapstall', STORES_ID: 's', ORDERS_ID: 'o', MAILBOXES: JSON.stringify([{ id: 'gm1', provider: 'gmail' }, { id: 'owner', provider: 'gmail', hourly: 6 }]) } });
+      assert.equal(r.status, 0, String(r.stderr || r.error || 'gen failed'));
+      const toml = fs.readFileSync(path.join(tmp, 'wrangler.toml'), 'utf8');
+      assert.match(toml, /"id": "owner"/, 'owner lane generated from the environment');
+      assert.doesNotMatch(toml, /gm1/, 'cold lane dropped even when the environment still carries it');
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+  }
   const env = { MAILBOXES: '[{"id":"owner","provider":"gmail","hourly":6}]', GMAIL_OWNER_USER: 'box@gmail.com', GMAIL_OWNER_APP_PASSWORD: 'abcdabcdabcdabcd', ORDERS: kv(), STORES: kv() };
   assert.deepEqual(M.mailLanes(env).map((l) => l.id), ['owner']);
   assert.equal((await M.mailSend(env, { to: 'a@shop.co.zw', subject: 's', text: 't', kind: 'outreach' })).why, 'outreach_removed_2026-12-29');
