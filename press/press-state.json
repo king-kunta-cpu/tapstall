@@ -11,9 +11,10 @@
   "books",
   "launch",
   "promo-week",
-  "repeat"
+  "repeat",
+  "delivery-window"
  ],
- "last_at": "2026-11-24T19:03:59.897018Z",
+ "last_at": "2026-12-30T23:58:44.512811Z",
  "log": [
   {
    "id": "till-tips",
@@ -73,6 +74,11 @@
   {
    "id": "repeat",
    "at": "2026-11-24T19:03:59.897018Z",
+   "rails": 3
+  },
+  {
+   "id": "delivery-window",
+   "at": "2026-12-30T23:58:44.512811Z",
    "rails": 3
   }
  ]
