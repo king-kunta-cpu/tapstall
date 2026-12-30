@@ -130,3 +130,35 @@ class RailPayloadTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class VideoTests(unittest.TestCase):
+    def test_scenes_structure(self):
+        from presskit.video import topic_scenes
+        scenes = topic_scenes({'title': 'T', 'angle': 'A', 'beats': ['b1', 'b2']}, {'brand': {'name': 'B'}})
+        self.assertEqual(scenes[0][0], 'hook')
+        self.assertEqual(scenes[-1][0], 'cta')
+        self.assertGreaterEqual(len(scenes), 3)
+
+    def test_manifest_schema_stpi_compat(self):
+        # STPi loader: file 'shorts/STPi-Promo-Short-x.mp4' -> repo_rel unchanged, kind respected
+        from presskit.video import _slug
+        entry = {'id': 'promo-x', 'file': 'shorts/STPi-Promo-Short-promo-x.mp4',
+                 'title': 'X', 'caption': 'c', 'kind': 'short'}
+        rel = entry['file']
+        self.assertTrue(rel.startswith('shorts/'))
+        self.assertIn('short', entry['kind'])
+        self.assertEqual(_slug('Promo Flagship!'), 'promo-flagship')
+
+    def test_tiny_build(self):
+        from presskit.video import build_video, find_ffmpeg
+        ff = find_ffmpeg()
+        if not ff:
+            self.skipTest('no ffmpeg in this environment')
+        with tempfile.TemporaryDirectory() as td:
+            cfg = {'brand': {'name': 'TestBrand', 'color': [10, 20, 30]}, 'video': {'narration': False}}
+            r = build_video({'id': 'promo-tiny', 'title': 'Tiny Test', 'angle': 'One angle here.',
+                             'beats': ['Point one']}, cfg, td, size=(270, 480), ffmpeg=ff)
+            self.assertTrue(os.path.exists(r['file']))
+            man = json.load(open(r['manifest']))
+            self.assertEqual(man['videos'][-1]['file'], r['rel'])

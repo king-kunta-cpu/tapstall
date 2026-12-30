@@ -10,6 +10,7 @@ import time
 from . import rails as rails_pkg
 from .journal import Journal
 from .rails.base import AmbiguousError
+from .video import build_video, find_ffmpeg, is_video_topic
 from .textnorm import content_hash, strict_equal
 
 
@@ -47,6 +48,19 @@ def run(config, topics, env, dry_run=False, sleep=time.sleep, transport=None):
         if sent_today >= max_today and not dry_run:
             print(f'[presskit] slot cap {max_today}/day reached; {tid} waits')
             break
+        # video generation (free stack) for content:promo:video topics
+        if is_video_topic(topic) and (config.get('video') or {}).get('enabled', True):
+            vg = journal.rail_status(tid, 'video-gen')
+            if not vg or vg.get('status') != 'verified':
+                try:
+                    out_dir = (config.get('video') or {}).get('out_dir') or 'videos'
+                    r = build_video(topic, config, out_dir, ffmpeg=find_ffmpeg())
+                    journal.record(tid, h, 'video-gen', 'verified', file=r['rel'], duration_s=r['duration_s'])
+                    topic = dict(topic, video_path=r['file'])
+                    print(f"[presskit] video-gen VERIFIED {tid} -> {r['rel']} ({r['duration_s']}s)")
+                except Exception as exc:
+                    journal.record(tid, h, 'video-gen', 'parked', reason=str(exc)[:300])
+                    print(f'[presskit] video-gen PARKED {tid}: {str(exc)[:200]}')
         for rail in enabled:
             prev = journal.rail_status(tid, rail.name)
             if prev and prev.get('status') == 'verified':

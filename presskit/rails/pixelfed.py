@@ -5,6 +5,7 @@ Post: POST /api/v1/media (multipart) then POST /api/v1/statuses.
 Readback: GET /api/v1/statuses/{id} -> content HTML (engine strips + compares).
 """
 import json
+import os
 import uuid
 
 from .base import AmbiguousError, Rail, RailParked, UA
@@ -30,10 +31,15 @@ class PixelfedRail(Rail):
 
     def post(self, draft, ctx):
         from ..cards import make_card
-        img = draft.get('image_bytes') or make_card(draft['title'])
+        if draft.get('video_path') and os.path.exists(draft['video_path']):
+            img = open(draft['video_path'], 'rb').read()
+            media_name, media_ctype = 'video.mp4', 'video/mp4'
+        else:
+            img = draft.get('image_bytes') or make_card(draft['title'])
+            media_name, media_ctype = 'card.png', 'image/png'
         boundary = '----presskit' + uuid.uuid4().hex
-        mp = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="card.png"\r\n'
-              f'Content-Type: image/png\r\n\r\n').encode() + img + f'\r\n--{boundary}--\r\n'.encode()
+        mp = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{media_name}"\r\n'
+              f'Content-Type: {media_ctype}\r\n\r\n').encode() + img + f'\r\n--{boundary}--\r\n'.encode()
         url = f"{self.base(ctx)}/media"
         headers = dict(self._headers(ctx))
         headers['Content-Type'] = f'multipart/form-data; boundary={boundary}'

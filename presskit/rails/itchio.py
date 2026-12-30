@@ -53,6 +53,13 @@ class ItchioRail(Rail):
                 f.write(page)
             with open(os.path.join(td, 'card.png'), 'wb') as f:
                 f.write(draft.get('image_bytes') or make_card(draft['title']))
+            if draft.get('video_path') and os.path.exists(draft['video_path']):
+                shutil.copyfile(draft['video_path'], os.path.join(td, 'video.mp4'))
+                with open(os.path.join(td, 'index.html'), encoding='utf-8') as f:
+                    page = f.read()
+                page = page.replace('<img src="card.png">', '<video controls src="video.mp4"></video><img src="card.png">')
+                with open(os.path.join(td, 'index.html'), 'w', encoding='utf-8') as f:
+                    f.write(page)
             env = dict(os.environ)
             env['BUTLER_API_KEY'] = self._key(ctx['env'])
             dest = f'{user}/{game_slug}:html'

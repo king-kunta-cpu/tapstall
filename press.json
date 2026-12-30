@@ -14,5 +14,9 @@
  "slots_per_day": 4,
  "state_file": "press-state.json",
  "topics_file": "topics.json",
- "pixelfed_instance": "pixelfed.social"
+ "pixelfed_instance": "pixelfed.social",
+ "video": {
+  "out_dir": "videos",
+  "narration": true
+ }
 }
