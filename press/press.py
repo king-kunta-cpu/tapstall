@@ -90,14 +90,41 @@ BANK = [
     dict(id="repeat", kind="value", card=f"{CARDS}/buyer-trust.png", tags=["retention", "service"],
          text="The second order is the business. A buyer comes back for being remembered, not for a "
               "discount: the same delivery window, the same spelling of their name, the same amount "
-              "they paid last time.\n\nWrite it down once and the remembering is free."),
+              "they paid last time.\n\nWrite it down once and the remembering is free."),    dict(id="delivery-window", kind="value", card=f"{CARDS}/till-tips.png", tags=["delivery", "service"],
+         text="A delivery window is a promise with a clock on it.\n\n"
+              "Say when the rider leaves and when the buyer should expect the parcel - then keep both "
+              "times. Shops that name the window get asked fewer 'has it gone?' messages."),
+    dict(id="stock-count", kind="value", card=f"{CARDS}/books.png", tags=["stock", "records"],
+         text="Stock that lives in your head walks out the door with nobody noticing.\n\n"
+              "After market day, count the top five sellers before you sleep. Five minutes with a "
+              "notebook is the whole system - the shop link keeps the list honest."),
+    dict(id="payment-reference", kind="value", card=f"{CARDS}/exact-amount.png", tags=["payments", "records"],
+         text="Screenshot payments are where orders go to argue.\n\n"
+              "A reference on every payment - the odd amount, the shop name, the order number - turns "
+              "a screenshot into proof. Matching takes seconds when the amount itself carries the name."),
+    dict(id="promo-receipt", kind="promo", card=f"{CARDS}/promo.png", tags=["tapstall", "records"],
+         text="Every order keeps its receipt: item, amount, buyer, moment paid.\n\n"
+              "Tapstall shops read their month in one list - no digging through chat scrollback to "
+              "rebuild who bought what.",
+         link=SITE),
+    dict(id="market-day", kind="value", card=f"{CARDS}/launch.png", tags=["market", "hours"],
+         text="Market day runs on rhythm: open, rush, count, restock.\n\n"
+              "A shop link that stays open after the stall closes catches the evening buyers - the "
+              "ones who found you at the market and pay from home."),
+    dict(id="name-spelling", kind="value", card=f"{CARDS}/buyer-trust.png", tags=["service", "customers"],
+         text="Names are data. Spell a buyer's name the way they spell it, every time.\n\n"
+              "It costs nothing, it reads as respect, and six months later it is the difference "
+              "between a customer and a regular."),
+
 ]
 
 # The rotation: value first, and never two promos closer than three slots apart. Written out rather
 # than computed so the order is reviewable in a diff; the selftest enforces the ratio.
 ROTATION = ["till-tips", "promo-free", "exact-amount", "shop-math", "promo-price",
             "buyer-trust", "menu-craft", "promo-orders", "books", "launch",
-            "promo-week", "repeat"]
+            "promo-week", "repeat",
+            "delivery-window", "stock-count", "payment-reference",
+            "promo-receipt", "market-day", "name-spelling"]
 
 CADENCE_HOURS = 30          # about one post a day and a quarter: enough to be present, not a firehose
 

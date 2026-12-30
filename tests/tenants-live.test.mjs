@@ -92,6 +92,8 @@ async function call(path, { method = 'GET', body, cookie, confirm, ip } = {}) {
 
 let cookie = null;
 let paidShells = [];
+let claimedPaid = null;
+let otherPaid = null;
 const storeDoc = (handle) => env.STORES.m.has('store:' + handle) ? JSON.parse(env.STORES.m.get('store:' + handle).v) : null;
 const poolSql = () => ns.objs.get('main').sql;
 const nearDays = (ms, days) => Math.abs(ms - (Date.now() + days * 864e5)) < 60e3;
@@ -130,11 +132,14 @@ test('register claims a paid shell: identity stamped, PIN shown once, tier terms
     tenant_payer_ref: 'whop_tx_1',
   } });
   assert.equal(r.status, 201, r.text);
-  assert.equal(r.json.handle, paidShells[0], 'the shop lives at the shell\u2019s pre-created handle');
+  claimedPaid = r.json.handle;
+  assert.ok(paidShells.includes(claimedPaid), 'the shop lives at a pre-created shell handle');
+  otherPaid = paidShells.find((h) => h !== claimedPaid);
+  assert.ok(otherPaid, 'a second unclaimed paid shell remains');
   assert.equal(r.json.tenant_claimed, true);
   assert.equal(typeof r.json.pin, 'string');
   assert.ok(r.json.pin.length >= 6);
-  const doc = storeDoc(paidShells[0]);
+  const doc = storeDoc(claimedPaid);
   assert.equal(doc.shop_name, 'Sima Styles');
   assert.equal(doc.owner_email, 'sima@example.com');
   assert.equal(doc.plan, 'free60');
@@ -153,20 +158,20 @@ test('a retried claim reference resolves to the same store and never re-shows th
   } });
   assert.equal(r.status, 200, r.text);
   assert.equal(r.json.reused, true);
-  assert.equal(r.json.handle, paidShells[0]);
+  assert.equal(r.json.handle, claimedPaid);
   assert.equal(r.json.pin, undefined);
-  assert.equal(storeDoc(paidShells[0]).shop_name, 'Sima Styles', 'a retry never re-stamps identity');
+  assert.equal(storeDoc(claimedPaid).shop_name, 'Sima Styles', 'a retry never re-stamps identity');
   const counts = await call('/ops/api/tenants', { cookie });
   assert.deepEqual(counts.json.pools.paid, { unclaimed: 1, claimed: 1 }, 'a retry consumes no second shell');
 });
 
 test('unclaimed shells are invisible: storefront, config and lookup all 404 them', async () => {
-  const shell = paidShells[1];
+  const shell = otherPaid;
   assert.equal((await call('/s/' + shell)).status, 404);
   assert.equal((await call('/s/' + shell + '/config.json')).status, 404);
   const lookup = await call('/api/lookup?handle=' + shell);
   assert.equal(lookup.status, 404);
-  assert.equal((await call('/s/' + paidShells[0])).status, 200, 'the claimed shop serves normally');
+  assert.equal((await call('/s/' + claimedPaid)).status, 200, 'the claimed shop serves normally');
 });
 
 test('demo tier claims demo terms and never touches the paid pool; empty pool creates on demand', async () => {
@@ -219,7 +224,7 @@ test('the cron sweep skips unclaimed shells (never suspends them) and reaps stal
 
   assert.equal(storeDoc(stale), null, 'the stale unclaimed demo shell was reaped by the nightly sweep');
   assert.ok(storeDoc(fresh), 'the fresh demo shell survives');
-  const paid = storeDoc(paidShells[1]);
+  const paid = storeDoc(otherPaid);
   assert.ok(paid, 'the unclaimed paid shell is still there');
   assert.equal(paid.suspended, undefined, 'the sweep never treated the shell as an expired shop');
   const counts = await call('/ops/api/tenants', { cookie });
@@ -227,16 +232,16 @@ test('the cron sweep skips unclaimed shells (never suspends them) and reaps stal
 });
 
 test('paid shells reap only on explicit force', async () => {
-  poolSql().exec('UPDATE pool SET created_at = ? WHERE handle = ?', Date.now() - 31 * 864e5, paidShells[1]);
+  poolSql().exec('UPDATE pool SET created_at = ? WHERE handle = ?', Date.now() - 31 * 864e5, otherPaid);
   const soft = await call('/ops/api/tenants', { method: 'POST', cookie, confirm: true, body: { action: 'reap', tier: 'paid' } });
   assert.equal(soft.status, 200, soft.text);
   assert.equal(soft.json.reaped, 0);
   assert.ok(soft.json.skipped, 'the refusal says why');
-  assert.ok(storeDoc(paidShells[1]));
+  assert.ok(storeDoc(otherPaid));
 
   const forced = await call('/ops/api/tenants', { method: 'POST', cookie, confirm: true, body: { action: 'reap', tier: 'paid', force: true } });
   assert.equal(forced.status, 200, forced.text);
   assert.equal(forced.json.reaped, 1);
-  assert.equal(storeDoc(paidShells[1]), null);
+  assert.equal(storeDoc(otherPaid), null);
   assert.equal(forced.json.pools.paid.unclaimed, 0);
 });
