@@ -215,15 +215,12 @@ class Rails:
         return self._img_cache[url]
 
     # -- pixelfed ------------------------------------------------------------
-    def pixelfed(self, text: str, image_url: str = "", reply_to: str = ""):
+    def pixelfed(self, text: str, image: bytes | None = None, reply_to: str = ""):
         if not self.px_token:
             return "parked", {}, "PIXELFED_TOKEN not set"
-        if not image_url:
-            return "failed", {}, "pixelfed requires media (no image_url)"
-        try:
-            img = self.image_bytes(image_url)
-        except Exception as e:
-            return "failed", {}, f"card fetch failed: {e}"
+        if not image:
+            return "failed", {}, "pixelfed requires media (no image bytes)"
+        img = image
         body, ctype = _multipart("file", "card.png", "image/png", img)
         st, raw = http("POST", f"https://{self.px_inst}/api/v1/media", body,
                        {"Authorization": f"Bearer {self.px_token}", "Content-Type": ctype})
@@ -288,7 +285,7 @@ class Rails:
                         "features": [{"$type": "app.bsky.richtext.facet#link", "uri": token}]})
         return out
 
-    def bluesky(self, text: str, image_url: str = "", link: str = "",
+    def bluesky(self, text: str, image: bytes | None = None, link: str = "",
                 reply_ref: dict | None = None):
         if not (self.bsky_id and self.bsky_pw):
             return "parked", {}, "BSKY_ID/BSKY_PASS not set"
@@ -304,9 +301,9 @@ class Rails:
         facets = self._facets(text, link)
         if facets:
             record["facets"] = facets
-        if image_url:
+        if image:
             try:
-                img = self.image_bytes(image_url)
+                img = image
                 st, blob = http("POST", "https://bsky.social/xrpc/com.atproto.repo.uploadBlob",
                                 img, {**auth, "Content-Type": "image/png"})
                 blob_obj = json.loads(blob.decode()).get("blob") if st == 200 else None
@@ -328,16 +325,13 @@ class Rails:
         return "failed", {}, f"createRecord {st}: {str(body)[:160]}"
 
     # -- mastodon ------------------------------------------------------------
-    def mastodon(self, text: str, image_url: str = "", reply_to: str = ""):
+    def mastodon(self, text: str, image: bytes | None = None, reply_to: str = ""):
         if not (self.mas_inst and self.mas_tok):
             return "parked", {}, "MASTODON_INSTANCE/TOKEN not set"
         auth = {"Authorization": f"Bearer {self.mas_tok}"}
         media_id = ""
-        if image_url:
-            try:
-                img = self.image_bytes(image_url)
-            except Exception as e:
-                return "failed", {}, f"card fetch failed: {e}"
+        if image:
+            img = image
             body, ctype = _multipart("file", "card.png", "image/png", img,
                                      {"description": "card"})
             st, raw = http("POST", f"https://{self.mas_inst}/api/v2/media", body,
@@ -554,6 +548,7 @@ class Runner:
         self.journal = Journal(vdir / "journal.jsonl")
         self.state = load_json(vdir / "state.json", {"press_pointer": 0})
         self.rails = Rails(cfg)
+        self._card_cache: dict[str, bytes] = {}
 
     def save_state(self):
         if not self.dry:
@@ -576,6 +571,87 @@ class Runner:
         self.journal.add(entry)
         print(f"  [{mode}/{rail}] {item_id}: {verdict.upper()} {ref.get('url','') if ref else ''} {str(detail)[:120]}")
         return verdict
+
+    # -- card generation (autonomous media) ----------------------------------
+    @staticmethod
+    def _card_font(bold: bool, size: int):
+        from PIL import ImageFont
+        names = ["DejaVuSans-Bold.ttf", "DejaVuSans.ttf"] if bold else ["DejaVuSans.ttf"]
+        for n in names:
+            p = Path("/usr/share/fonts/truetype/dejavu") / n
+            if p.exists():
+                return ImageFont.truetype(str(p), size)
+        try:
+            return ImageFont.load_default(size=size)
+        except TypeError:
+            return ImageFont.load_default()
+
+    def make_card(self, text: str) -> bytes | None:
+        """Render a branded PNG card for a post. Used when no hosted card URL
+        exists — the venture makes its own media (legacy cards.py pattern).
+        Deterministic colors from slug unless cfg brand_color [r,g,b] set."""
+        try:
+            import io as _io
+            from PIL import Image, ImageDraw
+        except ImportError:
+            return None
+        key = sha(text)
+        if key in self._card_cache:
+            return self._card_cache[key]
+        W = H = 1200
+        color = self.cfg.get("brand_color")
+        if not (isinstance(color, (list, tuple)) and len(color) == 3):
+            h = int(sha(self.cfg.get("slug", "venture"))[:6], 16)
+            color = [40 + (h >> 16) % 120, 40 + (h >> 8) % 120, 60 + h % 140]
+        r, g, b = (int(c) for c in color)
+        lum = 0.299 * r + 0.587 * g + 0.114 * b
+        fg = (24, 24, 28) if lum > 150 else (245, 245, 245)
+        img = Image.new("RGB", (W, H), (r, g, b))
+        d = ImageDraw.Draw(img)
+        brand = str(self.cfg.get("brand_name") or (self.cfg.get("slug", "") or "POST").upper())
+        body = re.sub(r"\s+", " ", text).strip()[:200]
+        f_brand = self._card_font(True, 46)
+        f_body = self._card_font(False, 42)
+        f_foot = self._card_font(False, 30)
+        d.text((80, 64), brand, font=f_brand, fill=fg)
+        d.rectangle([80, 128, 320, 136], fill=fg)
+        lines, cur = [], ""
+        for w_ in body.split():
+            t = (cur + " " + w_).strip()
+            if d.textlength(t, font=f_body) <= W - 160:
+                cur = t
+            else:
+                if cur:
+                    lines.append(cur)
+                cur = w_
+            if len(lines) >= 7:
+                break
+        if cur and len(lines) < 8:
+            lines.append(cur)
+        y = 220
+        for ln in lines:
+            d.text((80, y), ln, font=f_body, fill=fg)
+            y += 64
+        site = re.sub(r"^https?://", "", str(self.cfg.get("site_url", ""))).strip("/").split("/")[0]
+        if site:
+            d.text((80, H - 110), site, font=f_foot, fill=fg)
+        buf = _io.BytesIO()
+        img.save(buf, format="PNG")
+        data = buf.getvalue()
+        self._card_cache[key] = data
+        return data
+
+    def resolve_image(self, url: str, text: str) -> bytes | None:
+        """Hosted card URL wins; otherwise generate. None only if generation
+        is disabled/unavailable — pixelfed then fails closed as before."""
+        if url:
+            try:
+                return fetch_bytes(url)
+            except Exception as e:
+                print(f"  card fetch failed ({url}): {e} — generating instead")
+        if self.cfg.get("card_generate", True):
+            return self.make_card(text)
+        return None
 
     # -- press ------------------------------------------------------------
     def run_press(self):
@@ -608,14 +684,15 @@ class Runner:
         post = posts[rotation[idx]]
         text, link = press_text(post, self.cfg)
         card = post.get("card", "")
+        img = self.resolve_image(card, text)
         print(f"press: item={post['id']} kind={post.get('kind')} pointer={idx}")
         results = []
         results.append(self.emit("press", "pixelfed", post["id"], text,
-                                 lambda: self.rails.pixelfed(text, card)))
+                                 lambda: self.rails.pixelfed(text, img)))
         results.append(self.emit("press", "bluesky", post["id"], text,
-                                 lambda: self.rails.bluesky(text, card, link)))
+                                 lambda: self.rails.bluesky(text, img, link)))
         results.append(self.emit("press", "mastodon", post["id"], text,
-                                 lambda: self.rails.mastodon(text, card)))
+                                 lambda: self.rails.mastodon(text, img)))
         results.append(self.emit("press", "nostr", post["id"], text,
                                  lambda: self.rails.nostr(text, card)))
         if not self.dry and any(r in SPENT or r == "published" for r in results):
@@ -634,6 +711,7 @@ class Runner:
             return {}
         site = self.cfg.get("site_url", "") or ""
         card = self.cfg.get("engage_card_url", "")
+        img = self.resolve_image(card, text)
         templates = [
             lambda f: f,
             lambda f: f + " If that sounds familiar, you're not alone.",
@@ -760,30 +838,30 @@ class Runner:
                         print("  [engage/pixelfed] reply: no timeline target — skip")
                         continue
                     self.emit("engage", rail, iid, text + tgt["id"],
-                              lambda tgt=tgt: self.rails.pixelfed(text, card, reply_to=tgt["id"]))
+                              lambda tgt=tgt: self.rails.pixelfed(text, img, reply_to=tgt["id"]))
                 elif action_eff == "greet":
                     tgt = self._pixelfed_greet_target()
                     if not tgt:
                         print("  [engage/pixelfed] greet: no new follower/mention — skip")
                         continue
                     self.emit("engage", rail, iid, text + tgt["id"],
-                              lambda tgt=tgt: self.rails.pixelfed(tgt["text"], card, reply_to=tgt["id"]))
+                              lambda tgt=tgt: self.rails.pixelfed(tgt["text"], img, reply_to=tgt["id"]))
                 else:
                     rt = ref.get("id", "") if action_eff == "self_reply" else ""
                     self.emit("engage", rail, iid, text,
-                              lambda rt=rt: self.rails.pixelfed(text, card, reply_to=rt))
+                              lambda rt=rt: self.rails.pixelfed(text, img, reply_to=rt))
             elif rail == "bluesky":
                 rr = ref if action_eff == "self_reply" else None
                 self.emit("engage", rail, iid, text,
-                          lambda rr=rr: self.rails.bluesky(text, card, reply_ref=rr))
+                          lambda rr=rr: self.rails.bluesky(text, img, reply_ref=rr))
             elif rail == "mastodon":
                 rt = ref.get("id", "") if action_eff == "self_reply" else ""
                 self.emit("engage", rail, iid, text,
-                          lambda rt=rt: self.rails.mastodon(text, card, reply_to=rt))
+                          lambda rt=rt: self.rails.mastodon(text, img, reply_to=rt))
             elif rail == "nostr":
                 rt = ref.get("id", "") if action_eff == "self_reply" else ""
                 self.emit("engage", rail, iid, text,
-                          lambda rt=rt: self.rails.nostr(text, "", reply_to_id=rt))
+                          lambda rt=rt: self.rails.nostr(text, card, reply_to_id=rt))
 
     def _pixelfed_reply_target(self):
         own_id = None
