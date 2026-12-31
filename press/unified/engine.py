@@ -203,7 +203,8 @@ class Rails:
         self.px_inst = (cfg.get("pixelfed_instance") or "pixelfed.social").replace("https://", "").strip("/")
         self.bsky_id = env_first("BSKY_ID", "BSKY_HANDLE", *cand("BSKY_ID"), *cand("BSKY_HANDLE"))
         self.bsky_pw = env_first("BSKY_PASS", "BSKY_APP_PASSWORD", *cand("BSKY_PASS"), *cand("BSKY_APP_PASSWORD"))
-        self.mas_inst = env_first("MASTODON_INSTANCE", *cand("MASTODON_INSTANCE")).replace("https://", "").strip("/")
+        self.mas_inst = (env_first("MASTODON_INSTANCE", *cand("MASTODON_INSTANCE"))
+                         or str(cfg.get("mastodon_instance", "") or "")).replace("https://", "").strip("/")
         self.mas_tok = env_first("MASTODON_TOKEN", *cand("MASTODON_TOKEN"))
         self.nostr_sk_raw = env_first("NOSTR_SK", "NOSTR_NSEC", *cand("NOSTR_SK"), *cand("NOSTR_NSEC"))
         self.buffer_token = env_first("BUFFER_TOKEN", *cand("BUFFER_TOKEN"),
