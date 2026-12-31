@@ -16,3 +16,5 @@
 {"ts": "2026-12-31T16:39:52Z", "event": "result", "mode": "press", "rail": "nostr", "item": "delivery-window", "hash": "0ecf1853a55b7d895584a0d1", "status": "published", "ref": {"id": "f76ac5044e037e2fde61d6afb01aab85c27603c637918943d25c347e18bfdfc4", "url": "f76ac5044e037e2fde61d6afb01aab85c27603c637918943d25c347e18bfdfc4"}, "detail": "relay wss://relay.damus.io"}
 {"ts": "2026-12-31T20:45:00Z", "event": "intent", "mode": "engage", "rail": "pixelfed", "item": "reply-1798749900", "hash": "dbdb2c8610924dcef3185ea4"}
 {"ts": "2026-12-31T20:45:00Z", "event": "result", "mode": "engage", "rail": "pixelfed", "item": "reply-1798749900", "hash": "dbdb2c8610924dcef3185ea4", "status": "parked", "ref": {}, "detail": "PIXELFED_TOKEN not set"}
+{"ts": "2026-12-31T21:11:06Z", "event": "intent", "mode": "engage", "rail": "pixelfed", "item": "reply-1798751466", "hash": "41e0f0c19c5d004222266cbe"}
+{"ts": "2026-12-31T21:11:06Z", "event": "result", "mode": "engage", "rail": "pixelfed", "item": "reply-1798751466", "hash": "41e0f0c19c5d004222266cbe", "status": "parked", "ref": {}, "detail": "PIXELFED_TOKEN not set"}
