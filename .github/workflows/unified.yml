@@ -1,0 +1,69 @@
+name: unified-press
+
+# One engine per venture: press bank + engagement + legacy Buffer queue.
+# Runs hourly; gates (cadence/spacing/caps/stale policy) live in engine.py.
+# Dry-run by default — set repository variable UNIFIED_GO=1 to post live.
+
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "all | press | queue | engage"
+        default: "all"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/unified.yml"
+      - "press/unified/**"
+
+concurrency:
+  group: unified-press
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install deps
+        run: pip install --quiet coincurve websocket-client
+      - name: Run unified engine
+        env:
+          # Rail secrets — engine also accepts legacy per-venture names
+          # (<SLUG>_BSKY_ID, TAPSTALL_BSKY_PASS, STPI_BUFFER_TOKEN, ...).
+          PIXELFED_TOKEN: ${{ secrets.PIXELFED_TOKEN }}
+          BSKY_HANDLE: ${{ secrets.BSKY_HANDLE }}
+          BSKY_APP_PASSWORD: ${{ secrets.BSKY_APP_PASSWORD }}
+          MASTODON_INSTANCE: ${{ secrets.MASTODON_INSTANCE }}
+          MASTODON_TOKEN: ${{ secrets.MASTODON_TOKEN }}
+          NOSTR_NSEC: ${{ secrets.NOSTR_NSEC }}
+          BUFFER_TOKEN: ${{ secrets.BUFFER_TOKEN }}
+          TAPSTALL_BSKY_ID: ${{ secrets.TAPSTALL_BSKY_ID }}
+          TAPSTALL_BSKY_PASS: ${{ secrets.TAPSTALL_BSKY_PASS }}
+          TAPSTALL_MASTODON_INSTANCE: ${{ secrets.TAPSTALL_MASTODON_INSTANCE }}
+          TAPSTALL_MASTODON_TOKEN: ${{ secrets.TAPSTALL_MASTODON_TOKEN }}
+          TAPSTALL_NOSTR_NSEC: ${{ secrets.TAPSTALL_NOSTR_NSEC }}
+          STPI_BUFFER_TOKEN: ${{ secrets.STPI_BUFFER_TOKEN }}
+        run: |
+          GO=""
+          if [ "${{ vars.UNIFIED_GO }}" = "1" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then GO="--go"; fi
+          python3 press/unified/engine.py --mode "${{ inputs.mode || 'all' }}" $GO
+      - name: Commit journal/state back
+        run: |
+          git config user.name "unified-press[bot]"
+          git config user.email "unified-press@users.noreply.github.com"
+          git add press/unified/journal.jsonl press/unified/state.json 2>/dev/null || true
+          if git diff --cached --quiet; then echo "no state change"; exit 0; fi
+          git commit -m "unified-press: journal $(date -u +%FT%TZ)"
+          for i in 1 2 3; do
+            git push && break || { git pull --rebase origin main; }
+          done
