@@ -462,34 +462,47 @@ class Rails:
         if src:
             url = src if src.startswith("https://") else self.cfg.get("buffer_img_base", "") + src
             inp["assets"] = [{"image": {"url": url}}]
+            if item.get("alt"):
+                inp["assets"][0]["image"]["metadata"] = {"altText": str(item["alt"])[:500]}
+        if item.get("url") and item["url"] not in inp["text"]:
+            inp["text"] = inp["text"] + "\n\n" + item["url"]
         if item.get("board"):
             inp["metadata"] = {"pinterest": {"boardServiceId": item["board"],
                                              "title": (item.get("pin_title") or item.get("text", ""))[:100],
                                              "url": item.get("link")}}
-        mutation = ("mutation CreatePost($input: CreatePostInput!) { createPost(input: $input) { "
-                    "__typename ... on PostActionSuccess { post { id channelId status } } "
-                    "... on ChannelReconnectRequired { channelId message } } }")
+        # Mutation/response shapes mirrored from stpi press/push.py (proven
+        # against Buffer's live schema; ChannelReconnectRequired is a member
+        # of the post() query union, NOT the createPost mutation payload).
+        fields = ("id status dueAt sentAt createdAt schedulingType "
+                  "notificationStatus channelId text")
+        mutation = ("mutation($i: CreatePostInput!) { createPost(input: $i) { __typename "
+                    f"... on PostActionSuccess {{ post {{ {fields} }} }} "
+                    "... on InvalidInputError { message } ... on UnexpectedError { message } "
+                    "... on LimitReachedError { message } ... on MutationError { message } } }")
         st, resp = http_json("POST", "https://api.buffer.com/graphql",
-                             {"query": mutation, "variables": {"input": inp}},
+                             {"query": mutation, "variables": {"i": inp}},
                              {"Authorization": f"Bearer {self.buffer_token}"}, timeout=45)
-        if st >= 400 or not isinstance(resp, dict) or resp.get("errors"):
-            return "failed", {}, f"graphql {st}: {str(resp)[:180]}"
+        if st >= 400 or not isinstance(resp, dict):
+            return "pending_verify", {}, f"graphql {st}: {str(resp)[:180]}"
+        if resp.get("errors"):
+            # GraphQL errors do not prove the mutation was not applied.
+            return "pending_verify", {}, f"graphql errors: {str(resp.get('errors'))[:180]}"
         cp = (resp.get("data") or {}).get("createPost") or {}
         typename = str(cp.get("__typename") or "")
-        if typename == "ChannelReconnectRequired":
-            return "failed", {}, f"channel reconnect required: {cp.get('message','')}"
+        if typename in ("InvalidInputError", "LimitReachedError", "UnauthorizedError", "NotFoundError"):
+            return "failed", {}, f"{typename}: {cp.get('message','')}"
         post = cp.get("post") or {}
-        if typename == "PostActionSuccess" and post.get("id"):
-            # light readback: fetch the post, confirm channel matches
-            q = ("query GetPost($id: String!) { getPost(id: $id) { id channelId status } }")
-            st2, rb = http_json("POST", "https://api.buffer.com/graphql",
-                                {"query": q, "variables": {"id": str(post["id"])}},
-                                {"Authorization": f"Bearer {self.buffer_token}"}, timeout=45)
-            got = ((rb.get("data") or {}).get("getPost") or {}) if isinstance(rb, dict) else {}
-            if got.get("channelId") and str(got["channelId"]) != str(channels[ch]):
-                return "pending_verify", {"id": str(post["id"])}, f"readback channel mismatch {got}"
-            return "published", {"id": str(post["id"]), "url": ""}, "ok"
-        return "pending_verify", {}, f"typename={typename or 'missing'}: {str(cp)[:160]}"
+        if typename != "PostActionSuccess" or not post.get("id"):
+            return "pending_verify", {}, f"typename={typename or 'missing'}: {str(cp)[:160]}"
+        # Readback via post() query; confirm channel matches expectation.
+        q = f"query($i: PostInput!) {{ post(input: $i) {{ __typename {fields} }} }}"
+        st2, rb = http_json("POST", "https://api.buffer.com/graphql",
+                            {"query": q, "variables": {"i": {"id": str(post["id"])}}},
+                            {"Authorization": f"Bearer {self.buffer_token}"}, timeout=45)
+        got = ((rb.get("data") or {}).get("post") or {}) if isinstance(rb, dict) else {}
+        if got.get("channelId") and str(got["channelId"]) != str(channels[ch]):
+            return "pending_verify", {"id": str(post["id"])}, f"readback channel mismatch {got.get('channelId')}"
+        return "published", {"id": str(post["id"]), "url": ""}, "ok"
 
 
 # --------------------------------------------------------------------------
