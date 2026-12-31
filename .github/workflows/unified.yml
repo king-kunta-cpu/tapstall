@@ -121,7 +121,7 @@ jobs:
         run: |
           git config user.name "unified-press[bot]"
           git config user.email "unified-press@users.noreply.github.com"
-          git add press/unified/journal.jsonl press/unified/state.json 2>/dev/null || true
+          git add press/unified/journal.jsonl press/unified/state.json press/unified/bank.json 2>/dev/null || true
           if git diff --cached --quiet; then echo "no state change"; exit 0; fi
           cp press/unified/journal.jsonl /tmp/j-local.jsonl
           cp press/unified/state.json /tmp/s-local.json
@@ -151,7 +151,7 @@ jobs:
           except Exception:
               pass
           PYEOF
-            git add press/unified/journal.jsonl press/unified/state.json
+            git add press/unified/journal.jsonl press/unified/state.json press/unified/bank.json
             if git diff --cached --quiet; then echo "remote already current"; exit 0; fi
             git commit -m "unified-press: journal merge $(date -u +%FT%TZ)"
           done
