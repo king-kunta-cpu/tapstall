@@ -35,7 +35,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install deps
-        run: pip install --quiet coincurve websocket-client
+        run: pip install --quiet coincurve websocket-client Pillow
       - name: Run unified engine
         env:
           # Rail secrets — engine also accepts legacy per-venture names
