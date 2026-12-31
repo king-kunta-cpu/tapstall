@@ -53,6 +53,35 @@ jobs:
           TAPSTALL_MASTODON_TOKEN: ${{ secrets.TAPSTALL_MASTODON_TOKEN }}
           TAPSTALL_NOSTR_NSEC: ${{ secrets.TAPSTALL_NOSTR_NSEC }}
           STPI_BUFFER_TOKEN: ${{ secrets.STPI_BUFFER_TOKEN }}
+          AO_BUFFER_TOKEN_A_CO: ${{ secrets.AO_BUFFER_TOKEN_A_CO }}
+          AO_BUFFER_KEY: ${{ secrets.AO_BUFFER_KEY }}
+          AO_PINTEREST_BOARD: ${{ secrets.AO_PINTEREST_BOARD }}
+          AO_PINBOARD: ${{ vars.AO_PINBOARD }}
+          OP_BUFFER_TOKEN_A_CO: ${{ secrets.OP_BUFFER_TOKEN_A_CO }}
+          OP_BUFFER_KEY: ${{ secrets.OP_BUFFER_KEY }}
+          OP_PINTEREST_BOARD: ${{ secrets.OP_PINTEREST_BOARD }}
+          OP_PINBOARD: ${{ vars.OP_PINBOARD }}
+          JACARANDA_BUFFER_TOKEN_A_CO: ${{ secrets.JACARANDA_BUFFER_TOKEN_A_CO }}
+          JACARANDA_BUFFER_KEY: ${{ secrets.JACARANDA_BUFFER_KEY }}
+          JACARANDA_PINTEREST_BOARD: ${{ secrets.JACARANDA_PINTEREST_BOARD }}
+          JACARANDA_PINBOARD: ${{ vars.JACARANDA_PINBOARD }}
+          TB_BUFFER_TOKEN_A_CO: ${{ secrets.TB_BUFFER_TOKEN_A_CO }}
+          TB_BUFFER_KEY: ${{ secrets.TB_BUFFER_KEY }}
+          TB_PINTEREST_BOARD: ${{ secrets.TB_PINTEREST_BOARD }}
+          TB_PINBOARD: ${{ vars.TB_PINBOARD }}
+          KILN_BUFFER_TOKEN_A_CO: ${{ secrets.KILN_BUFFER_TOKEN_A_CO }}
+          KILN_BUFFER_KEY: ${{ secrets.KILN_BUFFER_KEY }}
+          KILN_PINTEREST_BOARD: ${{ secrets.KILN_PINTEREST_BOARD }}
+          KILN_PINBOARD: ${{ vars.KILN_PINBOARD }}
+          DESKOS_BUFFER_TOKEN_A_CO: ${{ secrets.DESKOS_BUFFER_TOKEN_A_CO }}
+          DESKOS_BUFFER_KEY: ${{ secrets.DESKOS_BUFFER_KEY }}
+          DESKOS_PINTEREST_BOARD: ${{ secrets.DESKOS_PINTEREST_BOARD }}
+          DESKOS_PINBOARD: ${{ vars.DESKOS_PINBOARD }}
+          MA_BUFFER_TOKEN_A_CO: ${{ secrets.MA_BUFFER_TOKEN_A_CO }}
+          MA_BUFFER_KEY: ${{ secrets.MA_BUFFER_KEY }}
+          MA_PINTEREST_BOARD: ${{ secrets.MA_PINTEREST_BOARD }}
+          MA_PINBOARD: ${{ vars.MA_PINBOARD }}
+          PRESS_PINBOARD: ${{ secrets.PRESS_PINBOARD }}
           AO_BSKY_ID: ${{ secrets.AO_BSKY_ID }}
           AO_BSKY_PASS: ${{ secrets.AO_BSKY_PASS }}
           AO_BSKY_HANDLE: ${{ secrets.AO_BSKY_HANDLE }}
@@ -121,7 +150,7 @@ jobs:
         run: |
           git config user.name "unified-press[bot]"
           git config user.email "unified-press@users.noreply.github.com"
-          git add press/unified/journal.jsonl press/unified/state.json press/unified/bank.json 2>/dev/null || true
+          git add press/unified/journal.jsonl press/unified/state.json press/unified/bank.json press/unified/queue.json press/unified/cards 2>/dev/null || true
           if git diff --cached --quiet; then echo "no state change"; exit 0; fi
           cp press/unified/journal.jsonl /tmp/j-local.jsonl
           cp press/unified/state.json /tmp/s-local.json
@@ -151,7 +180,7 @@ jobs:
           except Exception:
               pass
           PYEOF
-            git add press/unified/journal.jsonl press/unified/state.json press/unified/bank.json
+            git add press/unified/journal.jsonl press/unified/state.json press/unified/bank.json press/unified/queue.json press/unified/cards
             if git diff --cached --quiet; then echo "remote already current"; exit 0; fi
             git commit -m "unified-press: journal merge $(date -u +%FT%TZ)"
           done
