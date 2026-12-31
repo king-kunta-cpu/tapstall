@@ -47,6 +47,15 @@ HERE = Path(__file__).resolve().parent
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 unified-engine/1.0"
 SPENT = {"published", "pending_verify"}
 
+# Canonical venture repos (fallback when cfg lacks repo/ghRepo).
+KNOWN_REPOS = {
+    "tapstall": "king-kunta-cpu/tapstall", "stpi": "stpi-cloud/stpi",
+    "attestos": "AttestOS/attestos", "jacaranda": "Jacaranda-Labs/jacaranda-labs",
+    "kiln": "kiln-arch/kiln-control", "openpractice": "open-practice/open-practice",
+    "tightbucket": "tight-bucket/tightbucket", "deskos": "Desk-oS/deskos",
+    "mecha": "mechanism-audit/mechanism-audit",
+}
+
 
 def now() -> datetime:
     return datetime.now(timezone.utc)
@@ -211,7 +220,14 @@ class Rails:
                                       *[f"{p}_BUFFER_TOKEN_A_CO" for p in prefixes],
                                       *[f"{p}_BUFFER_KEY" for p in prefixes],
                                       "STPI_BUFFER_TOKEN")
+        self.gh_token = env_first("GH_TOKEN", "GITHUB_TOKEN", *cand("GH_TOKEN"), *cand("GITHUB_TOKEN"))
+        self.whop_key = env_first("WHOP_API_KEY", *cand("WHOP_API_KEY"), "PRESS_WHOP_KEY", "WHOP_APP_API_KEY")
+        self.whop_company = env_first("WHOP_COMPANY_ID", *cand("WHOP_COMPANY_ID"), "PRESS_WHOP_COMPANY")
+        self.whop_exp = env_first("WHOP_PUBLIC_EXP_ID", *cand("WHOP_PUBLIC_EXP_ID"),
+                                  "PRESS_WHOP_PUBLIC_EXP", *cand("WHOP_EXPERIENCE_ID"))
         self._img_cache: dict[str, bytes] = {}
+        self._sess = None
+        self._me_cache: dict[str, str] = {}
 
     def image_bytes(self, url: str) -> bytes:
         if url not in self._img_cache:
@@ -266,6 +282,31 @@ class Rails:
                               {"Authorization": f"Bearer {self.px_token}"})
         return items if isinstance(items, list) else []
 
+    def px_me_id(self) -> str:
+        if not self.px_token:
+            return ""
+        if "px" not in self._me_cache:
+            st, me = http_json("GET", f"https://{self.px_inst}/api/v1/accounts/verify_credentials", None,
+                               {"Authorization": f"Bearer {self.px_token}"})
+            self._me_cache["px"] = str(me.get("id", "")) if isinstance(me, dict) else ""
+        return self._me_cache["px"]
+
+    def px_follow(self, acct_id: str):
+        if not self.px_token:
+            return "parked", {}, "PIXELFED_TOKEN not set"
+        st, body = http_json("POST", f"https://{self.px_inst}/api/v1/accounts/{acct_id}/follow", {},
+                             {"Authorization": f"Bearer {self.px_token}"})
+        if st == 200:
+            return "published", {"id": str(acct_id)}, "ok"
+        return "failed", {}, f"follow {st}: {str(body)[:140]}"
+
+    def px_public_timeline(self, limit: int = 20) -> list[dict]:
+        if not self.px_token:
+            return []
+        st, items = http_json("GET", f"https://{self.px_inst}/api/v1/timelines/public?limit={limit}", None,
+                              {"Authorization": f"Bearer {self.px_token}"})
+        return items if isinstance(items, list) else []
+
     # -- bluesky -------------------------------------------------------------
     def _bsky_session(self):
         st, sess = http_json("POST", "https://bsky.social/xrpc/com.atproto.server.createSession",
@@ -273,6 +314,52 @@ class Rails:
         if st != 200 or not isinstance(sess, dict) or "accessJwt" not in sess:
             raise RuntimeError(f"bsky login {st}")
         return sess
+
+    def _bsky(self):
+        if self._sess is None:
+            self._sess = self._bsky_session()
+        return self._sess
+
+    def bsky_notifications(self, limit: int = 30) -> list[dict]:
+        if not (self.bsky_id and self.bsky_pw):
+            return []
+        try:
+            sess = self._bsky()
+        except Exception:
+            return []
+        st, body = http_json("GET", "https://bsky.social/xrpc/app.bsky.notification.listNotifications"
+                                   f"?limit={limit}", None,
+                             {"Authorization": f"Bearer {sess['accessJwt']}"})
+        return (body.get("notifications") or []) if isinstance(body, dict) else []
+
+    def bsky_search(self, q: str, limit: int = 25) -> list[dict]:
+        if not (self.bsky_id and self.bsky_pw) or not q:
+            return []
+        try:
+            sess = self._bsky()
+        except Exception:
+            return []
+        url = ("https://bsky.social/xrpc/app.bsky.feed.searchPosts?q="
+               + urllib.parse.quote(q) + f"&sort=latest&limit={limit}")
+        st, body = http_json("GET", url, None, {"Authorization": f"Bearer {sess['accessJwt']}"})
+        return (body.get("posts") or []) if isinstance(body, dict) else []
+
+    def bsky_follow(self, did: str):
+        if not (self.bsky_id and self.bsky_pw):
+            return "parked", {}, "BSKY_ID/BSKY_PASS not set"
+        try:
+            sess = self._bsky()
+        except Exception as e:
+            return "failed", {}, str(e)
+        record = {"$type": "app.bsky.graph.follow", "subject": did,
+                  "createdAt": now().strftime("%Y-%m-%dT%H:%M:%S.000Z")}
+        st, body = http_json("POST", "https://bsky.social/xrpc/com.atproto.repo.createRecord",
+                             {"repo": sess["did"], "collection": "app.bsky.graph.follow",
+                              "record": record},
+                             {"Authorization": f"Bearer {sess['accessJwt']}"})
+        if st == 200 and isinstance(body, dict) and body.get("uri"):
+            return "published", {"id": did, "uri": body["uri"]}, "ok"
+        return "failed", {}, f"follow {st}: {str(body)[:140]}"
 
     @staticmethod
     def _facets(text: str, link: str) -> list[dict]:
@@ -371,6 +458,41 @@ class Rails:
             return "pending_verify", {}, "accepted no id"
         return "failed", {}, f"statuses {st}: {str(body_json)[:140]}"
 
+    def mas_me_id(self) -> str:
+        if not (self.mas_inst and self.mas_tok):
+            return ""
+        if "mas" not in self._me_cache:
+            st, me = http_json("GET", f"https://{self.mas_inst}/api/v1/accounts/verify_credentials", None,
+                               {"Authorization": f"Bearer {self.mas_tok}"})
+            self._me_cache["mas"] = str(me.get("id", "")) if isinstance(me, dict) else ""
+        return self._me_cache["mas"]
+
+    def mas_notifications(self, limit: int = 30) -> list[dict]:
+        if not (self.mas_inst and self.mas_tok):
+            return []
+        q = (f"limit={limit}&exclude_types[]=favourite&exclude_types[]=reblog"
+             "&exclude_types[]=poll&exclude_types[]=follow_request")
+        st, items = http_json("GET", f"https://{self.mas_inst}/api/v1/notifications?{q}", None,
+                              {"Authorization": f"Bearer {self.mas_tok}"})
+        return items if isinstance(items, list) else []
+
+    def mas_search(self, q: str, limit: int = 20) -> list[dict]:
+        if not (self.mas_inst and self.mas_tok) or not q:
+            return []
+        url = (f"https://{self.mas_inst}/api/v2/search?q={urllib.parse.quote(q)}"
+               f"&type=statuses&limit={limit}")
+        st, body = http_json("GET", url, None, {"Authorization": f"Bearer {self.mas_tok}"})
+        return (body.get("statuses") or []) if isinstance(body, dict) else []
+
+    def mas_follow(self, acct_id: str):
+        if not (self.mas_inst and self.mas_tok):
+            return "parked", {}, "MASTODON_INSTANCE/TOKEN not set"
+        st, body = http_json("POST", f"https://{self.mas_inst}/api/v1/accounts/{acct_id}/follow", {},
+                             {"Authorization": f"Bearer {self.mas_tok}"})
+        if st == 200:
+            return "published", {"id": str(acct_id)}, "ok"
+        return "failed", {}, f"follow {st}: {str(body)[:140]}"
+
     # -- nostr ---------------------------------------------------------------
     @staticmethod
     def _bech32_decode(s: str) -> bytes:
@@ -395,7 +517,7 @@ class Rails:
         except Exception:
             return b""
 
-    def nostr(self, text: str, image_url: str = "", reply_to_id: str = ""):
+    def nostr(self, text: str, image_url: str = "", reply_to_id: str = "", reply_to_pubkey: str = ""):
         sk = self._nostr_sk()
         if not sk:
             return "parked", {}, "NOSTR_SK/NOSTR_NSEC not set"
@@ -411,6 +533,8 @@ class Rails:
         if reply_to_id:
             tags.append(["e", reply_to_id, "", "reply"])
         pk = coincurve.PrivateKey(sk).public_key.format(compressed=True)[1:].hex()
+        if reply_to_pubkey and reply_to_pubkey != pk:
+            tags.append(["p", reply_to_pubkey])
         ev = {"pubkey": pk, "created_at": int(time.time()), "kind": 1, "tags": tags, "content": content}
         ser = json.dumps([0, ev["pubkey"], ev["created_at"], ev["kind"], ev["tags"], ev["content"]],
                          separators=(",", ":"), ensure_ascii=False)
@@ -439,6 +563,164 @@ class Rails:
                     except Exception:
                         pass
         return "failed", {}, "no relay accepted"
+
+    def nostr_own_pubkey(self) -> str:
+        sk = self._nostr_sk()
+        if not sk:
+            return ""
+        try:
+            import coincurve
+            return coincurve.PrivateKey(sk).public_key.format(compressed=True)[1:].hex()
+        except Exception:
+            return ""
+
+    def nostr_query(self, filt: dict, seconds: int = 6) -> list[dict]:
+        """REQ subscription across the posting relays; kind-1 events seen."""
+        try:
+            import websocket
+        except ImportError:
+            return []
+        relays = [r.strip() for r in (env_first("NOSTR_RELAYS") or self.cfg.get("nostr_relays") or
+                                      "wss://relay.damus.io,wss://relay.primal.net,wss://relay.nostr.net").split(",") if r.strip()]
+        out, seen = [], set()
+        for url in relays[:3]:
+            ws = None
+            try:
+                ws = websocket.create_connection(url, timeout=10, header=[f"User-Agent: {UA}"])
+                sub = "interact" + sha(url + json.dumps(filt, sort_keys=True))[:10]
+                ws.send(json.dumps(["REQ", sub, filt]))
+                deadline = time.time() + seconds
+                while time.time() < deadline:
+                    ws.settimeout(max(1, deadline - time.time()))
+                    msg = json.loads(ws.recv())
+                    if msg[0] == "EVENT" and len(msg) > 2:
+                        ev = msg[2]
+                        if ev.get("id") not in seen:
+                            seen.add(ev.get("id"))
+                            out.append(ev)
+                    elif msg[0] == "EOSE":
+                        break
+                try:
+                    ws.send(json.dumps(["CLOSE", sub]))
+                except Exception:
+                    pass
+            except Exception:
+                continue
+            finally:
+                if ws is not None:
+                    try:
+                        ws.close()
+                    except Exception:
+                        pass
+        return out
+
+    # -- whop (forum rail) -----------------------------------------------------
+    def _whop_exp_params(self) -> dict:
+        if self.whop_exp:
+            return {"experience_id": self.whop_exp}
+        return {"experience_id": "public", "account_id": self.whop_company}
+
+    def whop_list_posts(self, parent_id: str = "", first: int = 20) -> list[dict]:
+        if not self.whop_key:
+            return []
+        params = {**self._whop_exp_params(), "first": first}
+        if parent_id:
+            params["parent_id"] = parent_id
+        url = "https://api.whop.com/api/v1/forum_posts?" + urllib.parse.urlencode(params)
+        st, body = http_json("GET", url, None, {"Authorization": f"Bearer {self.whop_key}"})
+        return (body.get("data") or []) if isinstance(body, dict) else []
+
+    def whop_create(self, content: str, parent_id: str = "", title: str = ""):
+        if not self.whop_key:
+            return "parked", {}, "WHOP_API_KEY not set"
+        payload = {**self._whop_exp_params(), "content": content}
+        if parent_id:
+            payload["parent_id"] = parent_id
+        if title:
+            payload["title"] = title
+        st, body = http_json("POST", "https://api.whop.com/api/v1/forum_posts", payload,
+                             {"Authorization": f"Bearer {self.whop_key}", "Content-Type": "application/json"})
+        if st in (200, 201) and isinstance(body, dict) and body.get("id"):
+            return "published", {"id": str(body["id"])}, "ok"
+        return "failed", {}, f"whop forum_posts {st}: {str(body)[:160]}"
+
+    # -- github (own-repo engagement rail) -------------------------------------
+    def _gh_headers(self):
+        return {"Authorization": f"Bearer {self.gh_token}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28"}
+
+    def gh_me_login(self) -> str:
+        if not self.gh_token:
+            return ""
+        if "gh" not in self._me_cache:
+            st, me = http_json("GET", "https://api.github.com/user", None, self._gh_headers())
+            self._me_cache["gh"] = str(me.get("login", "")) if isinstance(me, dict) else ""
+        return self._me_cache["gh"]
+
+    def gh_notifications(self, repo: str, per_page: int = 30) -> list[dict]:
+        if not self.gh_token or not repo:
+            return []
+        st, items = http_json("GET", f"https://api.github.com/repos/{repo}/notifications?per_page={per_page}", None,
+                              self._gh_headers())
+        return items if isinstance(items, list) else []
+
+    def gh_thread_read(self, repo: str, thread_id: str) -> None:
+        if self.gh_token and repo and thread_id:
+            http_json("PUT", f"https://api.github.com/repos/{repo}/notifications/threads/{thread_id}", {},
+                      self._gh_headers())
+
+    def gh_comment_issue(self, repo: str, number, body_text: str):
+        if not self.gh_token:
+            return "parked", {}, "GH_TOKEN not set"
+        st, body = http_json("POST", f"https://api.github.com/repos/{repo}/issues/{number}/comments",
+                             {"body": body_text}, self._gh_headers())
+        if st in (200, 201) and isinstance(body, dict) and body.get("id"):
+            return "published", {"id": str(body["id"]), "url": body.get("html_url", "")}, "ok"
+        return "failed", {}, f"gh comment {st}: {str(body)[:160]}"
+
+    def gh_comment_discussion(self, repo: str, number, body_text: str):
+        if not self.gh_token:
+            return "parked", {}, "GH_TOKEN not set"
+        st, disc = http_json("GET", f"https://api.github.com/repos/{repo}/discussions/{number}", None,
+                             self._gh_headers())
+        node = disc.get("node_id") if isinstance(disc, dict) else ""
+        if not node:
+            return "failed", {}, f"gh discussion lookup {st}"
+        mut = ("mutation($id: ID!, $b: String!) { addDiscussionComment(input: {discussionId: $id, body: $b}) "
+               "{ comment { id url } } }")
+        st2, resp = http_json("POST", "https://api.github.com/graphql",
+                              {"query": mut, "variables": {"id": node, "b": body_text}}, self._gh_headers())
+        c = (((resp.get("data") or {}).get("addDiscussionComment") or {}).get("comment") or {}) if isinstance(resp, dict) else {}
+        if c.get("id"):
+            return "published", {"id": str(c["id"]), "url": c.get("url", "")}, "ok"
+        return "failed", {}, f"gh discussion comment {st2}: {str(resp)[:160]}"
+
+    def gh_follow(self, login: str):
+        if not self.gh_token:
+            return "parked", {}, "GH_TOKEN not set"
+        st, body = http_json("PUT", f"https://api.github.com/user/following/{login}", {},
+                             self._gh_headers())
+        if st in (202, 204):
+            return "published", {"id": login}, "ok"
+        return "failed", {}, f"gh follow {st}: {str(body)[:140]}"
+
+    def gh_followers(self, per_page: int = 30) -> list[str]:
+        if not self.gh_token:
+            return []
+        st, items = http_json("GET", f"https://api.github.com/user/followers?per_page={per_page}", None,
+                              self._gh_headers())
+        if isinstance(items, list):
+            return [str(u.get("login", "")) for u in items if u.get("login")]
+        return []
+
+    def gh_search_issues(self, q: str, per_page: int = 20) -> list[dict]:
+        if not self.gh_token or not q:
+            return []
+        url = ("https://api.github.com/search/issues?q=" + urllib.parse.quote(q)
+               + f"&sort=updated&order=desc&per_page={per_page}")
+        st, body = http_json("GET", url, None, self._gh_headers())
+        return (body.get("items") or []) if isinstance(body, dict) else []
 
     # -- buffer (queue lane) ---------------------------------------------------
     def buffer_discover(self) -> dict:
@@ -559,6 +841,40 @@ def engage_text(action: str, facts: list[str], cfg: dict) -> str | None:
     return None
 
 
+def _cap_text(text: str, limit: int = 280) -> str:
+    text = re.sub(r"\s+", " ", text).strip()
+    if len(text) <= limit:
+        return text
+    cut = text[:limit].rsplit(". ", 1)[0]
+    return (cut + ".") if len(cut) >= 40 else text[:limit].strip()
+
+
+def interact_text(kind: str, facts: list[str], seed: str, target_text: str = "") -> str | None:
+    """Grounded Tier1/Tier2 copy: a fact verbatim inside a short template.
+    Deterministic per target (hash-seeded) so a lost state file can never
+    produce a second, different reply — the journal hash dedupe then
+    blocks any re-send. No links (comment-spam tripwire)."""
+    if not facts:
+        return None
+    n = int(sha(seed)[:8], 16)
+    fact = facts[n % len(facts)].strip()
+    lower = (fact[0].lower() + fact[1:]) if fact else fact
+    if kind == "reply":
+        if "?" in (target_text or ""):
+            tpl = f"Good question — {lower}"
+        else:
+            tpl = ["Thanks for the note! " + fact,
+                   f"Appreciate it. {fact}",
+                   f"Glad this landed — {lower}"][n % 3]
+        return _cap_text(tpl)
+    if kind == "comment":
+        tpl = [f"This is spot on. {fact}",
+               f"Ran into this too — {lower}",
+               f"Worth adding: {fact}"][n % 3]
+        return _cap_text(tpl)
+    return None
+
+
 def press_text(post: dict, cfg: dict) -> tuple[str, str]:
     text = post["text"].strip()
     link = post.get("link") or ""
@@ -617,6 +933,10 @@ class Runner:
             return bool(r.nostr_sk_raw)
         if rail == "buffer":
             return bool(r.buffer_token)
+        if rail == "whop":
+            return bool(r.whop_key and (r.whop_exp or r.whop_company))
+        if rail == "github":
+            return bool(r.gh_token)
         return False
 
     # -- card generation (autonomous media) ----------------------------------
@@ -1087,6 +1407,383 @@ class Runner:
             return {"id": status_id, "text": text[:280]}
         return None
 
+    # -- engagement tiers 1+2: inbound-first + proactive comments -------------
+    def _interact_counts_today(self) -> dict:
+        today = now().strftime("%Y-%m-%d")
+        counts = {"reply": 0, "followback": 0, "comment": 0, "whoppost": 0}
+        seen = set()
+        for r in self.journal.rows:
+            if r.get("event") != "result" or r.get("mode") != "interact":
+                continue
+            if r.get("status") not in SPENT or str(r.get("ts", ""))[:10] != today:
+                continue
+            key = (r.get("rail"), r.get("item"))
+            if key in seen:
+                continue
+            seen.add(key)
+            kind = str(r.get("item", "")).split("-", 1)[0]
+            if kind in counts:
+                counts[kind] += 1
+        return counts
+
+    def _interact_emit(self, rail, kind, target_id, text, fn, counts, caps):
+        """Journaled, deduped, attempt-capped interaction. Returns verdict.
+        Caps are venture-wide per kind per day (reply/followback/comment/
+        whoppost). A target gets 3 attempts across runs, then is done."""
+        tkey = f"{rail}:{kind}:{target_id}"
+        done = self.state.setdefault("interact_done", {})
+        att = self.state.setdefault("interact_attempts", {})
+        if tkey in done:
+            return "skip"
+        if counts.get(kind, 0) >= int(caps.get(kind, 0)):
+            return "cap"
+        if int(att.get(tkey, 0)) >= 3:
+            done[tkey] = now().strftime("%Y-%m-%dT%H:%M:%SZ")
+            return "skip"
+        verdict = self.emit("interact", rail, f"{kind}-{target_id}", text, fn)
+        if verdict == "published":
+            done[tkey] = now().strftime("%Y-%m-%dT%H:%M:%SZ")
+            counts[kind] = counts.get(kind, 0) + 1
+        elif verdict in ("failed", "pending_verify", "parked"):
+            att[tkey] = int(att.get(tkey, 0)) + 1
+            if att[tkey] >= 3:
+                done[tkey] = now().strftime("%Y-%m-%dT%H:%M:%SZ")
+        elif verdict == "skip":
+            done[tkey] = now().strftime("%Y-%m-%dT%H:%M:%SZ")
+        return verdict
+
+    def run_interact(self):
+        if not self.cfg.get("interact_enabled", True):
+            print("interact: disabled in config")
+            return
+        facts = [str(f).strip() for f in self.cfg.get("facts", []) if str(f).strip()]
+        if not facts:
+            print("interact: no facts configured — fail closed, skip")
+            return
+        caps = {
+            "reply": int(self.cfg.get("interact_tier1_max_day", 12)),
+            "followback": int(self.cfg.get("followback_max_day", 10)),
+            "comment": int(self.cfg.get("interact_tier2_max_day", 3)),
+            "whoppost": int(self.cfg.get("whop_post_max_day", 1)),
+        }
+        tier1 = bool(self.cfg.get("interact_tier1", True))
+        tier2 = bool(self.cfg.get("interact_tier2", True))
+        counts = self._interact_counts_today()
+        queries = [str(q) for q in (self.cfg.get("discover_queries") or self.cfg.get("keywords")
+                                    or [self.cfg.get("slug", "")]) if str(q).strip()]
+        repo = (self.cfg.get("repo") or self.cfg.get("ghRepo")
+                or KNOWN_REPOS.get(str(self.cfg.get("slug", "")), ""))
+        print(f"interact: tier1={tier1} tier2={tier2} already={counts} caps={caps}")
+        if tier1:
+            self._tier1_bluesky(facts, counts, caps)
+            self._tier1_mastodon(facts, counts, caps)
+            self._tier1_pixelfed(facts, counts, caps)
+            self._tier1_nostr(facts, counts, caps)
+            self._tier1_github(facts, counts, caps, repo)
+            self._tier1_whop(facts, counts, caps)
+        if tier2:
+            self._tier2_bluesky(facts, counts, caps, queries)
+            self._tier2_mastodon(facts, counts, caps, queries)
+            self._tier2_pixelfed(facts, counts, caps, queries)
+            self._tier2_nostr(facts, counts, caps, queries)
+            self._tier2_github(facts, counts, caps, repo)
+            self._tier2_whop(facts, counts, caps)
+        if not self.dry:
+            self.save_state()
+
+    def _tier1_bluesky(self, facts, counts, caps):
+        if not self.rail_ready("bluesky"):
+            return
+        try:
+            own = self.rails._bsky().get("did", "")
+        except Exception:
+            own = ""
+        for n in self.rails.bsky_notifications(30):
+            reason = str(n.get("reason", ""))
+            author = n.get("author") or {}
+            did = str(author.get("did", ""))
+            if not did or (own and did == own):
+                continue
+            if reason == "follow":
+                self._interact_emit("bluesky", "followback", did,
+                                    f"follow {author.get('handle', did)}",
+                                    lambda did=did: self.rails.bsky_follow(did), counts, caps)
+            elif reason in ("mention", "reply", "quote"):
+                uri, cid = str(n.get("uri", "")), str(n.get("cid", ""))
+                text = interact_text("reply", facts, uri, str((n.get("record") or {}).get("text", "")))
+                if text and uri:
+                    self._interact_emit("bluesky", "reply", uri, text,
+                                        lambda text=text, uri=uri, cid=cid: self.rails.bluesky(
+                                            text, reply_ref={"uri": uri, "cid": cid}), counts, caps)
+
+    def _tier2_bluesky(self, facts, counts, caps, queries):
+        if not self.rail_ready("bluesky"):
+            return
+        try:
+            own = self.rails._bsky().get("did", "")
+        except Exception:
+            own = ""
+        for q in queries:
+            if counts["comment"] >= caps["comment"]:
+                break
+            for p in self.rails.bsky_search(q, 25):
+                author = p.get("author") or {}
+                if own and str(author.get("did", "")) == own:
+                    continue
+                uri, cid = str(p.get("uri", "")), str(p.get("cid", ""))
+                text = interact_text("comment", facts, uri, str((p.get("record") or {}).get("text", "")))
+                if text and uri:
+                    self._interact_emit("bluesky", "comment", uri, text,
+                                        lambda text=text, uri=uri, cid=cid: self.rails.bluesky(
+                                            text, reply_ref={"uri": uri, "cid": cid}), counts, caps)
+
+    @staticmethod
+    def _strip_html(s: str) -> str:
+        return re.sub(r"\s+", " ", re.sub("<[^>]+>", " ", s or "")).strip()
+
+    def _tier1_mastodon(self, facts, counts, caps):
+        if not self.rail_ready("mastodon"):
+            return
+        me = self.rails.mas_me_id()
+        for n in self.rails.mas_notifications(30):
+            typ = str(n.get("type", ""))
+            acct = n.get("account") or {}
+            aid = str(acct.get("id", ""))
+            if not aid or (me and aid == me):
+                continue
+            if typ == "follow":
+                self._interact_emit("mastodon", "followback", aid,
+                                    f"follow {acct.get('acct', aid)}",
+                                    lambda aid=aid: self.rails.mas_follow(aid), counts, caps)
+            elif typ == "mention":
+                st = n.get("status") or {}
+                sid = str(st.get("id", ""))
+                text = interact_text("reply", facts, sid, self._strip_html(str(st.get("content", ""))))
+                if text and sid:
+                    self._interact_emit("mastodon", "reply", sid, text,
+                                        lambda text=text, sid=sid: self.rails.mastodon(text, reply_to=sid),
+                                        counts, caps)
+
+    def _tier2_mastodon(self, facts, counts, caps, queries):
+        if not self.rail_ready("mastodon"):
+            return
+        me = self.rails.mas_me_id()
+        for q in queries:
+            if counts["comment"] >= caps["comment"]:
+                break
+            for st in self.rails.mas_search(q, 20):
+                acct = st.get("account") or {}
+                aid = str(acct.get("id", ""))
+                sid = str(st.get("id", ""))
+                if not sid or (me and aid == me):
+                    continue
+                text = interact_text("comment", facts, sid, self._strip_html(str(st.get("content", ""))))
+                if text:
+                    self._interact_emit("mastodon", "comment", sid, text,
+                                        lambda text=text, sid=sid: self.rails.mastodon(text, reply_to=sid),
+                                        counts, caps)
+
+    def _tier1_pixelfed(self, facts, counts, caps):
+        if not self.rail_ready("pixelfed"):
+            return
+        me = self.rails.px_me_id()
+        for n in self.rails.pixelfed_notifications(20):
+            typ = str(n.get("type", ""))
+            acct = n.get("account") or {}
+            aid = str(acct.get("id", ""))
+            if not aid or (me and aid == me):
+                continue
+            if typ == "follow":
+                self._interact_emit("pixelfed", "followback", aid,
+                                    f"follow {acct.get('acct', aid)}",
+                                    lambda aid=aid: self.rails.px_follow(aid), counts, caps)
+            elif typ == "mention":
+                st = n.get("status") or {}
+                sid = str(st.get("id", ""))
+                text = interact_text("reply", facts, sid, self._strip_html(str(st.get("content", ""))))
+                if text and sid:
+                    def _fn(text=text, sid=sid):
+                        img = self.resolve_image(self.cfg.get("engage_card_url", ""), text)
+                        return self.rails.pixelfed(text, img, reply_to=sid)
+                    self._interact_emit("pixelfed", "reply", sid, text, _fn, counts, caps)
+
+    def _tier2_pixelfed(self, facts, counts, caps, queries):
+        if not self.rail_ready("pixelfed"):
+            return
+        me = self.rails.px_me_id()
+        needles = [q.lower() for q in queries if q]
+        for st in self.rails.px_public_timeline(20):
+            if counts["comment"] >= caps["comment"]:
+                break
+            acct = st.get("account") or {}
+            aid = str(acct.get("id", ""))
+            sid = str(st.get("id", ""))
+            if not sid or (me and aid == me) or st.get("in_reply_to_id"):
+                continue
+            content = self._strip_html(str(st.get("content", "")))
+            if needles and not any(x in content.lower() for x in needles):
+                continue
+            text = interact_text("comment", facts, sid, content)
+            if text:
+                def _fn(text=text, sid=sid):
+                    img = self.resolve_image(self.cfg.get("engage_card_url", ""), text)
+                    return self.rails.pixelfed(text, img, reply_to=sid)
+                self._interact_emit("pixelfed", "comment", sid, text, _fn, counts, caps)
+
+    def _tier1_nostr(self, facts, counts, caps):
+        if not self.rail_ready("nostr"):
+            return
+        own = self.rails.nostr_own_pubkey()
+        if not own:
+            return
+        for ev in self.rails.nostr_query({"kinds": [1], "#p": [own], "limit": 25}):
+            pk = str(ev.get("pubkey", ""))
+            eid = str(ev.get("id", ""))
+            if not pk or pk == own or not eid:
+                continue
+            text = interact_text("reply", facts, eid, str(ev.get("content", "")))
+            if text:
+                self._interact_emit("nostr", "reply", eid, text,
+                                    lambda text=text, eid=eid, pk=pk: self.rails.nostr(
+                                        text, reply_to_id=eid, reply_to_pubkey=pk), counts, caps)
+
+    def _tier2_nostr(self, facts, counts, caps, queries):
+        if not self.rail_ready("nostr"):
+            return
+        own = self.rails.nostr_own_pubkey()
+        if not own:
+            return
+        for q in queries:
+            if counts["comment"] >= caps["comment"]:
+                break
+            for ev in self.rails.nostr_query({"kinds": [1], "search": q, "limit": 25}):
+                pk = str(ev.get("pubkey", ""))
+                eid = str(ev.get("id", ""))
+                if not pk or pk == own or not eid:
+                    continue
+                text = interact_text("comment", facts, eid, str(ev.get("content", "")))
+                if text:
+                    self._interact_emit("nostr", "comment", eid, text,
+                                        lambda text=text, eid=eid, pk=pk: self.rails.nostr(
+                                            text, reply_to_id=eid, reply_to_pubkey=pk), counts, caps)
+
+    def _tier1_github(self, facts, counts, caps, repo):
+        if not self.rail_ready("github") or not repo:
+            return
+        for n in self.rails.gh_notifications(repo, 30):
+            subj = n.get("subject") or {}
+            url = str(subj.get("url", ""))
+            parts = url.rstrip("/").split("/")
+            if len(parts) < 2 or not parts[-1].isdigit():
+                continue
+            number = parts[-1]
+            text = interact_text("reply", facts, url, str(subj.get("title", "")))
+            if not text:
+                continue
+            if str(subj.get("type", "")) == "Discussion":
+                fn = lambda text=text, number=number: self.rails.gh_comment_discussion(repo, number, text)
+            else:
+                fn = lambda text=text, number=number: self.rails.gh_comment_issue(repo, number, text)
+            v = self._interact_emit("github", "reply", url, text, fn, counts, caps)
+            if v in ("published", "skip"):
+                self.rails.gh_thread_read(repo, str(n.get("id", "")))
+        for login in self.rails.gh_followers(30):
+            self._interact_emit("github", "followback", login, f"follow {login}",
+                                lambda login=login: self.rails.gh_follow(login), counts, caps)
+
+    def _tier2_github(self, facts, counts, caps, repo):
+        if not self.rail_ready("github"):
+            return
+        repos = [repo] if repo else []
+        for r in (self.cfg.get("github_tier2_repos") or []):
+            if r and str(r) not in repos:
+                repos.append(str(r))
+        for r in repos:
+            if counts["comment"] >= caps["comment"]:
+                break
+            for it in self.rails.gh_search_issues(f"repo:{r} state:open comments:0", 10):
+                url = str(it.get("html_url", ""))
+                number = str(it.get("number", ""))
+                if not url or not number:
+                    continue
+                text = interact_text("comment", facts, url, str(it.get("title", "")))
+                if text:
+                    self._interact_emit("github", "comment", url, text,
+                                        lambda text=text, r=r, number=number: self.rails.gh_comment_issue(r, number, text),
+                                        counts, caps)
+
+    def _whop_feed(self):
+        items = self.rails.whop_list_posts(first=25)
+        by_id = {str(p.get("id", "")): p for p in items if p.get("id")}
+        own_ids = {str(x) for x in (self.state.get("whop_own_posts") or [])}
+        for pid in list(own_ids)[:5]:
+            for c in self.rails.whop_list_posts(parent_id=pid, first=10):
+                if c.get("id") and str(c["id"]) not in by_id:
+                    by_id[str(c["id"])] = c
+                    items.append(c)
+        return items, by_id, own_ids
+
+    def _whop_track(self, post_id):
+        lst = self.state.setdefault("whop_own_posts", [])
+        if post_id and post_id not in lst:
+            lst.append(post_id)
+        self.state["whop_own_posts"] = lst[-200:]
+
+    def _tier1_whop(self, facts, counts, caps):
+        if not self.rail_ready("whop"):
+            return
+        items, by_id, own_ids = self._whop_feed()
+        for p in items:
+            pid = str(p.get("id", ""))
+            parent = str(p.get("parent_id") or "")
+            if not pid or not parent or pid in own_ids:
+                continue  # comments only, never our own
+            parent_post = by_id.get(parent) or {}
+            if parent not in own_ids and not parent_post.get("is_poster_admin"):
+                continue  # only comments on our own (admin) posts
+            text = interact_text("reply", facts, pid, str(p.get("content", "")))
+            if not text:
+                continue
+            def _fn(text=text, pid=pid):
+                verdict, ref, detail = self.rails.whop_create(text, parent_id=pid)
+                if verdict == "published":
+                    self._whop_track(str(ref.get("id", "")))
+                return verdict, ref, detail
+            self._interact_emit("whop", "reply", pid, text, _fn, counts, caps)
+
+    def _tier2_whop(self, facts, counts, caps):
+        if not self.rail_ready("whop"):
+            return
+        items, by_id, own_ids = self._whop_feed()
+        for p in items:
+            if counts["comment"] >= caps["comment"]:
+                break
+            pid = str(p.get("id", ""))
+            if not pid or p.get("parent_id") or pid in own_ids or p.get("is_poster_admin"):
+                continue  # top-level member posts only
+            text = interact_text("comment", facts, pid, str(p.get("content", "")))
+            if not text:
+                continue
+            def _fn(text=text, pid=pid):
+                verdict, ref, detail = self.rails.whop_create(text, parent_id=pid)
+                if verdict == "published":
+                    self._whop_track(str(ref.get("id", "")))
+                return verdict, ref, detail
+            self._interact_emit("whop", "comment", pid, text, _fn, counts, caps)
+        # At most one top-level grounded post/day — actual posting to Whop.
+        if counts["whoppost"] < caps["whoppost"]:
+            day = now().strftime("%Y%m%d")
+            n = int(sha(f"whoppost-{day}")[:8], 16)
+            f1 = facts[n % len(facts)].strip()
+            f2 = facts[(n + 1) % len(facts)].strip()
+            content = _cap_text(f"{f1} {f2}" if f2 != f1 else f1, 1500)
+            def _fn2(content=content):
+                verdict, ref, detail = self.rails.whop_create(content)
+                if verdict == "published":
+                    self._whop_track(str(ref.get("id", "")))
+                return verdict, ref, detail
+            self._interact_emit("whop", "whoppost", day, content, _fn2, counts, caps)
+
     # -- status ---------------------------------------------------------------
     def status(self):
         j = self.journal
@@ -1104,7 +1801,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--config", default=str(HERE / "unified-config.json"))
     ap.add_argument("--dir", default=str(HERE), help="venture dir (journal/state/bank live here)")
-    ap.add_argument("--mode", choices=["all", "press", "queue", "engage"], default="all")
+    ap.add_argument("--mode", choices=["all", "press", "queue", "engage", "interact"], default="all")
     ap.add_argument("--go", action="store_true", help="actually post (default dry-run)")
     ap.add_argument("--status", action="store_true")
     args = ap.parse_args()
@@ -1118,6 +1815,8 @@ def main() -> int:
     if args.status:
         r.status()
         return 0
+    if args.mode in ("all", "interact"):
+        r.run_interact()
     if args.mode in ("all", "engage"):
         r.run_engage()
     if args.mode in ("all", "press"):

@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "all | press | queue | engage"
+        description: "all | press | queue | engage | interact"
         default: "all"
   push:
     branches: [main]
@@ -47,6 +47,13 @@ jobs:
           MASTODON_TOKEN: ${{ secrets.MASTODON_TOKEN }}
           NOSTR_NSEC: ${{ secrets.NOSTR_NSEC }}
           BUFFER_TOKEN: ${{ secrets.BUFFER_TOKEN }}
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          WHOP_API_KEY: ${{ secrets.WHOP_API_KEY }}
+          WHOP_COMPANY_ID: ${{ secrets.WHOP_COMPANY_ID }}
+          WHOP_PUBLIC_EXP_ID: ${{ secrets.WHOP_PUBLIC_EXP_ID }}
+          PRESS_WHOP_KEY: ${{ secrets.PRESS_WHOP_KEY }}
+          PRESS_WHOP_PUBLIC_EXP: ${{ secrets.PRESS_WHOP_PUBLIC_EXP }}
+          PRESS_WHOP_COMPANY: ${{ secrets.PRESS_WHOP_COMPANY }}
           TAPSTALL_BSKY_ID: ${{ secrets.TAPSTALL_BSKY_ID }}
           TAPSTALL_BSKY_PASS: ${{ secrets.TAPSTALL_BSKY_PASS }}
           TAPSTALL_MASTODON_INSTANCE: ${{ secrets.TAPSTALL_MASTODON_INSTANCE }}
