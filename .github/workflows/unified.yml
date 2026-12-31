@@ -123,7 +123,37 @@ jobs:
           git config user.email "unified-press@users.noreply.github.com"
           git add press/unified/journal.jsonl press/unified/state.json 2>/dev/null || true
           if git diff --cached --quiet; then echo "no state change"; exit 0; fi
-          git commit -m "unified-press: journal $(date -u +%FT%TZ)"
-          for i in 1 2 3; do
-            git push && break || { git pull --rebase origin main; }
+          cp press/unified/journal.jsonl /tmp/j-local.jsonl
+          cp press/unified/state.json /tmp/s-local.json
+          git commit -m "unified-press: journal $(date -u +%FT%TZ)" || true
+          for i in 1 2 3 4 5; do
+            if git push; then exit 0; fi
+            echo "push rejected (attempt $i) - union-merging journal with remote"
+            git fetch origin main
+            git reset --hard origin/main
+            python3 - <<'PYEOF'
+          import json
+          from pathlib import Path
+          rp = Path("press/unified/journal.jsonl")
+          lp = Path("/tmp/j-local.jsonl")
+          remote = rp.read_text().splitlines() if rp.exists() else []
+          local = lp.read_text().splitlines() if lp.exists() else []
+          seen = set(remote)
+          merged = remote + [l for l in local if l and l not in seen]
+          rp.write_text("\n".join(merged) + ("\n" if merged else ""))
+          sp = Path("press/unified/state.json")
+          sl = Path("/tmp/s-local.json")
+          try:
+              r = json.loads(sp.read_text()) if sp.exists() else {}
+              l = json.loads(sl.read_text()) if sl.exists() else {}
+              r["press_pointer"] = max(int(r.get("press_pointer", 0)), int(l.get("press_pointer", 0)))
+              sp.write_text(json.dumps(r, indent=1) + "\n")
+          except Exception:
+              pass
+          PYEOF
+            git add press/unified/journal.jsonl press/unified/state.json
+            if git diff --cached --quiet; then echo "remote already current"; exit 0; fi
+            git commit -m "unified-press: journal merge $(date -u +%FT%TZ)"
           done
+          echo "::error::commit-back failed after 5 attempts"
+          exit 1
