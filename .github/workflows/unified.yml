@@ -53,6 +53,66 @@ jobs:
           TAPSTALL_MASTODON_TOKEN: ${{ secrets.TAPSTALL_MASTODON_TOKEN }}
           TAPSTALL_NOSTR_NSEC: ${{ secrets.TAPSTALL_NOSTR_NSEC }}
           STPI_BUFFER_TOKEN: ${{ secrets.STPI_BUFFER_TOKEN }}
+          AO_BSKY_ID: ${{ secrets.AO_BSKY_ID }}
+          AO_BSKY_PASS: ${{ secrets.AO_BSKY_PASS }}
+          AO_BSKY_HANDLE: ${{ secrets.AO_BSKY_HANDLE }}
+          AO_BSKY_APP_PASSWORD: ${{ secrets.AO_BSKY_APP_PASSWORD }}
+          AO_MASTODON_INSTANCE: ${{ secrets.AO_MASTODON_INSTANCE }}
+          AO_MASTODON_TOKEN: ${{ secrets.AO_MASTODON_TOKEN }}
+          AO_NOSTR_NSEC: ${{ secrets.AO_NOSTR_NSEC }}
+          AO_NOSTR_SK: ${{ secrets.AO_NOSTR_SK }}
+          AO_BUFFER_TOKEN: ${{ secrets.AO_BUFFER_TOKEN }}
+          AO_PIXELFED_TOKEN: ${{ secrets.AO_PIXELFED_TOKEN }}
+          OP_BSKY_ID: ${{ secrets.OP_BSKY_ID }}
+          OP_BSKY_PASS: ${{ secrets.OP_BSKY_PASS }}
+          OP_BSKY_HANDLE: ${{ secrets.OP_BSKY_HANDLE }}
+          OP_BSKY_APP_PASSWORD: ${{ secrets.OP_BSKY_APP_PASSWORD }}
+          OP_MASTODON_INSTANCE: ${{ secrets.OP_MASTODON_INSTANCE }}
+          OP_MASTODON_TOKEN: ${{ secrets.OP_MASTODON_TOKEN }}
+          OP_NOSTR_NSEC: ${{ secrets.OP_NOSTR_NSEC }}
+          OP_NOSTR_SK: ${{ secrets.OP_NOSTR_SK }}
+          OP_BUFFER_TOKEN: ${{ secrets.OP_BUFFER_TOKEN }}
+          OP_PIXELFED_TOKEN: ${{ secrets.OP_PIXELFED_TOKEN }}
+          JACARANDA_BSKY_ID: ${{ secrets.JACARANDA_BSKY_ID }}
+          JACARANDA_BSKY_PASS: ${{ secrets.JACARANDA_BSKY_PASS }}
+          JACARANDA_BSKY_HANDLE: ${{ secrets.JACARANDA_BSKY_HANDLE }}
+          JACARANDA_BSKY_APP_PASSWORD: ${{ secrets.JACARANDA_BSKY_APP_PASSWORD }}
+          JACARANDA_MASTODON_INSTANCE: ${{ secrets.JACARANDA_MASTODON_INSTANCE }}
+          JACARANDA_MASTODON_TOKEN: ${{ secrets.JACARANDA_MASTODON_TOKEN }}
+          JACARANDA_NOSTR_NSEC: ${{ secrets.JACARANDA_NOSTR_NSEC }}
+          JACARANDA_NOSTR_SK: ${{ secrets.JACARANDA_NOSTR_SK }}
+          JACARANDA_BUFFER_TOKEN: ${{ secrets.JACARANDA_BUFFER_TOKEN }}
+          JACARANDA_PIXELFED_TOKEN: ${{ secrets.JACARANDA_PIXELFED_TOKEN }}
+          TB_BSKY_ID: ${{ secrets.TB_BSKY_ID }}
+          TB_BSKY_PASS: ${{ secrets.TB_BSKY_PASS }}
+          TB_BSKY_HANDLE: ${{ secrets.TB_BSKY_HANDLE }}
+          TB_BSKY_APP_PASSWORD: ${{ secrets.TB_BSKY_APP_PASSWORD }}
+          TB_MASTODON_INSTANCE: ${{ secrets.TB_MASTODON_INSTANCE }}
+          TB_MASTODON_TOKEN: ${{ secrets.TB_MASTODON_TOKEN }}
+          TB_NOSTR_NSEC: ${{ secrets.TB_NOSTR_NSEC }}
+          TB_NOSTR_SK: ${{ secrets.TB_NOSTR_SK }}
+          TB_BUFFER_TOKEN: ${{ secrets.TB_BUFFER_TOKEN }}
+          TB_PIXELFED_TOKEN: ${{ secrets.TB_PIXELFED_TOKEN }}
+          KILN_BSKY_ID: ${{ secrets.KILN_BSKY_ID }}
+          KILN_BSKY_PASS: ${{ secrets.KILN_BSKY_PASS }}
+          KILN_BSKY_HANDLE: ${{ secrets.KILN_BSKY_HANDLE }}
+          KILN_BSKY_APP_PASSWORD: ${{ secrets.KILN_BSKY_APP_PASSWORD }}
+          KILN_MASTODON_INSTANCE: ${{ secrets.KILN_MASTODON_INSTANCE }}
+          KILN_MASTODON_TOKEN: ${{ secrets.KILN_MASTODON_TOKEN }}
+          KILN_NOSTR_NSEC: ${{ secrets.KILN_NOSTR_NSEC }}
+          KILN_NOSTR_SK: ${{ secrets.KILN_NOSTR_SK }}
+          KILN_BUFFER_TOKEN: ${{ secrets.KILN_BUFFER_TOKEN }}
+          KILN_PIXELFED_TOKEN: ${{ secrets.KILN_PIXELFED_TOKEN }}
+          DESKOS_BSKY_ID: ${{ secrets.DESKOS_BSKY_ID }}
+          DESKOS_BSKY_PASS: ${{ secrets.DESKOS_BSKY_PASS }}
+          DESKOS_BSKY_HANDLE: ${{ secrets.DESKOS_BSKY_HANDLE }}
+          DESKOS_BSKY_APP_PASSWORD: ${{ secrets.DESKOS_BSKY_APP_PASSWORD }}
+          DESKOS_MASTODON_INSTANCE: ${{ secrets.DESKOS_MASTODON_INSTANCE }}
+          DESKOS_MASTODON_TOKEN: ${{ secrets.DESKOS_MASTODON_TOKEN }}
+          DESKOS_NOSTR_NSEC: ${{ secrets.DESKOS_NOSTR_NSEC }}
+          DESKOS_NOSTR_SK: ${{ secrets.DESKOS_NOSTR_SK }}
+          DESKOS_BUFFER_TOKEN: ${{ secrets.DESKOS_BUFFER_TOKEN }}
+          DESKOS_PIXELFED_TOKEN: ${{ secrets.DESKOS_PIXELFED_TOKEN }}
         run: |
           GO=""
           if [ "${{ vars.UNIFIED_GO }}" = "1" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then GO="--go"; fi
