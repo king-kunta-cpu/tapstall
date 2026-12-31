@@ -586,8 +586,16 @@ class Runner:
         posts = bank.get("posts", {})
         rotation = bank.get("rotation", [])
         if not posts or not rotation:
-            print("press: no bank.json rotation — skip")
-            return
+            if self.cfg.get("press_autofill", True):
+                bank = self.autofill_bank()
+                posts = bank.get("posts", {})
+                rotation = bank.get("rotation", [])
+                if rotation and not self.dry:
+                    save_json(self.vdir / "bank.json", bank)
+                    print(f"press: autonomous bank generated ({len(rotation)} posts from facts)")
+            if not posts or not rotation:
+                print("press: no bank.json rotation and no facts to autofill — skip")
+                return
         last = self.journal.last_ts("press")
         cadence_h = float(self.cfg.get("press_cadence_hours", 30))
         if last and (now() - last).total_seconds() < cadence_h * 3600:
@@ -614,6 +622,38 @@ class Runner:
             self.state["press_pointer"] = idx + 1
             self.save_state()
             print(f"press: pointer -> {idx + 1}")
+
+    def autofill_bank(self) -> dict:
+        """Autonomous bank: the venture fills its own topics.json-equivalent
+        from its configured facts. Deterministic (same input -> same bank),
+        grounded (facts verbatim, no invented claims), ~3:1 value:promo.
+        Persisted as bank.json by the caller so it stays stable and the
+        pointer/dedupe machinery applies unchanged."""
+        facts = [str(f).strip() for f in self.cfg.get("facts", []) if str(f).strip()]
+        if not facts:
+            return {}
+        site = self.cfg.get("site_url", "") or ""
+        card = self.cfg.get("engage_card_url", "")
+        templates = [
+            lambda f: f,
+            lambda f: f + " If that sounds familiar, you're not alone.",
+            lambda f: ("A small thing that makes a big difference: " + f[0].lower() + f[1:]) if f else f,
+            lambda f: f + " Small change, daily relief.",
+            lambda f: f + " It quietly does the heavy lifting in the background.",
+            lambda f: f + " Worth saying out loud, because busy weeks hide it.",
+        ]
+        posts, rotation = {}, []
+        for i in range(18):
+            fact = facts[i % len(facts)]
+            text = re.sub(r"\s+", " ", templates[i % len(templates)](fact)).strip()
+            if len(text) > 480:
+                text = text[:480].rsplit(". ", 1)[0] + "."
+            pid = f"auto-{i:02d}"
+            posts[pid] = {"id": pid, "text": text,
+                          "kind": "promo" if i % 4 == 3 else "value",
+                          "link": site, "card": card}
+            rotation.append(pid)
+        return {"posts": posts, "rotation": rotation, "start_index": 0}
 
     # -- queue (legacy Buffer slate) ---------------------------------------
     def run_queue(self):
