@@ -1408,9 +1408,16 @@ class Runner:
         return None
 
     # -- engagement tiers 1+2: inbound-first + proactive comments -------------
+    @staticmethod
+    def _icount(counts, rail, kind):
+        return counts.get(f"{rail}:{kind}", 0)
+
     def _interact_counts_today(self) -> dict:
+        """Published interact actions today, keyed f"{rail}:{kind}" —
+        caps are PER RAIL so early rails in run order cannot starve
+        later ones (GitHub/Whop comments were crowded out by Bluesky)."""
         today = now().strftime("%Y-%m-%d")
-        counts = {"reply": 0, "followback": 0, "comment": 0, "whoppost": 0}
+        counts: dict[str, int] = {}
         seen = set()
         for r in self.journal.rows:
             if r.get("event") != "result" or r.get("mode") != "interact":
@@ -1422,20 +1429,21 @@ class Runner:
                 continue
             seen.add(key)
             kind = str(r.get("item", "")).split("-", 1)[0]
-            if kind in counts:
-                counts[kind] += 1
+            if kind in ("reply", "followback", "comment", "whoppost"):
+                ck = f"{r.get('rail')}:{kind}"
+                counts[ck] = counts.get(ck, 0) + 1
         return counts
 
     def _interact_emit(self, rail, kind, target_id, text, fn, counts, caps):
         """Journaled, deduped, attempt-capped interaction. Returns verdict.
-        Caps are venture-wide per kind per day (reply/followback/comment/
+        Caps are per rail per kind per day (reply/followback/comment/
         whoppost). A target gets 3 attempts across runs, then is done."""
         tkey = f"{rail}:{kind}:{target_id}"
         done = self.state.setdefault("interact_done", {})
         att = self.state.setdefault("interact_attempts", {})
         if tkey in done:
             return "skip"
-        if counts.get(kind, 0) >= int(caps.get(kind, 0)):
+        if counts.get(f"{rail}:{kind}", 0) >= int(caps.get(kind, 0)):
             return "cap"
         if int(att.get(tkey, 0)) >= 3:
             done[tkey] = now().strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1443,7 +1451,7 @@ class Runner:
         verdict = self.emit("interact", rail, f"{kind}-{target_id}", text, fn)
         if verdict == "published":
             done[tkey] = now().strftime("%Y-%m-%dT%H:%M:%SZ")
-            counts[kind] = counts.get(kind, 0) + 1
+            counts[f"{rail}:{kind}"] = counts.get(f"{rail}:{kind}", 0) + 1
         elif verdict in ("failed", "pending_verify", "parked"):
             att[tkey] = int(att.get(tkey, 0)) + 1
             if att[tkey] >= 3:
@@ -1461,9 +1469,9 @@ class Runner:
             print("interact: no facts configured — fail closed, skip")
             return
         caps = {
-            "reply": int(self.cfg.get("interact_tier1_max_day", 12)),
-            "followback": int(self.cfg.get("followback_max_day", 10)),
-            "comment": int(self.cfg.get("interact_tier2_max_day", 3)),
+            "reply": int(self.cfg.get("interact_tier1_max_day", 6)),
+            "followback": int(self.cfg.get("followback_max_day", 5)),
+            "comment": int(self.cfg.get("interact_tier2_max_day", 2)),
             "whoppost": int(self.cfg.get("whop_post_max_day", 1)),
         }
         tier1 = bool(self.cfg.get("interact_tier1", True))
@@ -1524,7 +1532,7 @@ class Runner:
         except Exception:
             own = ""
         for q in queries:
-            if counts["comment"] >= caps["comment"]:
+            if self._icount(counts, "bluesky", "comment") >= caps["comment"]:
                 break
             for p in self.rails.bsky_search(q, 25):
                 author = p.get("author") or {}
@@ -1569,7 +1577,7 @@ class Runner:
             return
         me = self.rails.mas_me_id()
         for q in queries:
-            if counts["comment"] >= caps["comment"]:
+            if self._icount(counts, "mastodon", "comment") >= caps["comment"]:
                 break
             for st in self.rails.mas_search(q, 20):
                 acct = st.get("account") or {}
@@ -1613,7 +1621,7 @@ class Runner:
         me = self.rails.px_me_id()
         needles = [q.lower() for q in queries if q]
         for st in self.rails.px_public_timeline(20):
-            if counts["comment"] >= caps["comment"]:
+            if self._icount(counts, "pixelfed", "comment") >= caps["comment"]:
                 break
             acct = st.get("account") or {}
             aid = str(acct.get("id", ""))
@@ -1654,7 +1662,7 @@ class Runner:
         if not own:
             return
         for q in queries:
-            if counts["comment"] >= caps["comment"]:
+            if self._icount(counts, "nostr", "comment") >= caps["comment"]:
                 break
             for ev in self.rails.nostr_query({"kinds": [1], "search": q, "limit": 25}):
                 pk = str(ev.get("pubkey", ""))
@@ -1699,7 +1707,7 @@ class Runner:
             if r and str(r) not in repos:
                 repos.append(str(r))
         for r in repos:
-            if counts["comment"] >= caps["comment"]:
+            if self._icount(counts, "github", "comment") >= caps["comment"]:
                 break
             for it in self.rails.gh_search_issues(f"repo:{r} state:open comments:0", 10):
                 url = str(it.get("html_url", ""))
@@ -1756,7 +1764,7 @@ class Runner:
             return
         items, by_id, own_ids = self._whop_feed()
         for p in items:
-            if counts["comment"] >= caps["comment"]:
+            if self._icount(counts, "whop", "comment") >= caps["comment"]:
                 break
             pid = str(p.get("id", ""))
             if not pid or p.get("parent_id") or pid in own_ids or p.get("is_poster_admin"):
@@ -1771,7 +1779,7 @@ class Runner:
                 return verdict, ref, detail
             self._interact_emit("whop", "comment", pid, text, _fn, counts, caps)
         # At most one top-level grounded post/day — actual posting to Whop.
-        if counts["whoppost"] < caps["whoppost"]:
+        if self._icount(counts, "whop", "whoppost") < caps["whoppost"]:
             day = now().strftime("%Y%m%d")
             n = int(sha(f"whoppost-{day}")[:8], 16)
             f1 = facts[n % len(facts)].strip()
