@@ -750,7 +750,6 @@ class Runner:
             return {}
         site = self.cfg.get("site_url", "") or ""
         card = self.cfg.get("engage_card_url", "")
-        img = self.resolve_image(card, text)
         templates = [
             lambda f: f,
             lambda f: f + " If that sounds familiar, you're not alone.",
@@ -825,7 +824,7 @@ class Runner:
             if not text:
                 continue
             url = post.get("card", "")
-            if not url and repo:
+            if not url and repo and self.cfg.get("repo_public", True):
                 self.make_card(text)
                 url = f"https://cdn.jsdelivr.net/gh/{repo}@main/press/unified/cards/{self.card_filename(text)}"
             if not url:
@@ -896,6 +895,11 @@ class Runner:
                 print(f"  [queue/buffer] {iid}: DRY-RUN would send to {ch} due {it['due']}")
                 continue
             src_url = str(it.get("image_url") or it.get("image") or "")
+            if (not self.cfg.get("repo_public", True)) and "cdn.jsdelivr.net/gh/" in src_url:
+                print(f"  [queue/buffer] {iid}: SKIP — repo private, generated-card hosting unavailable")
+                self.journal.add({"event": "skip", "mode": "queue", "rail": "buffer",
+                                  "item": iid, "reason": "repo private: card hosting unavailable"})
+                continue
             if "/press/unified/cards/" in src_url and Path(src_url).name in self._new_card_files:
                 print(f"  [queue/buffer] {iid}: DEFER — generated card commits after this run")
                 self.journal.add({"event": "skip", "mode": "queue", "rail": "buffer",
@@ -930,6 +934,7 @@ class Runner:
             print(f"engage: template {len(text)} chars > 280 — fail closed, skip")
             return
         card = self.cfg.get("engage_card_url", "")
+        img = self.resolve_image(card, text)
         print(f"engage: action={action} today={done_today}/{max_day}")
         iid = f"{action}-{int(time.time())}"
         # post / self-reply on every secret-enabled rail
