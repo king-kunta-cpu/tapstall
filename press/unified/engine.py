@@ -194,14 +194,19 @@ class Rails:
     def __init__(self, cfg: dict):
         self.cfg = cfg
         slug = cfg.get("slug", "")
-        self.px_token = env_first("PIXELFED_TOKEN", f"{slug.upper()}_PIXELFED_TOKEN")
+        prefixes = [str(p).upper() for p in (cfg.get("secret_prefixes") or [])]
+        if slug and slug.upper() not in prefixes:
+            prefixes = [slug.upper()] + prefixes
+        def cand(base):
+            return [base] + [f"{p}_{base}" for p in prefixes]
+        self.px_token = env_first(*cand("PIXELFED_TOKEN"))
         self.px_inst = (cfg.get("pixelfed_instance") or "pixelfed.social").replace("https://", "").strip("/")
-        self.bsky_id = env_first("BSKY_ID", "BSKY_HANDLE", f"{slug.upper()}_BSKY_ID", f"{slug.upper()}_BSKY_HANDLE")
-        self.bsky_pw = env_first("BSKY_PASS", "BSKY_APP_PASSWORD", f"{slug.upper()}_BSKY_PASS", f"{slug.upper()}_BSKY_APP_PASSWORD")
-        self.mas_inst = env_first("MASTODON_INSTANCE", f"{slug.upper()}_MASTODON_INSTANCE").replace("https://", "").strip("/")
-        self.mas_tok = env_first("MASTODON_TOKEN", f"{slug.upper()}_MASTODON_TOKEN")
-        self.nostr_sk_raw = env_first("NOSTR_SK", "NOSTR_NSEC", f"{slug.upper()}_NOSTR_SK", f"{slug.upper()}_NOSTR_NSEC")
-        self.buffer_token = env_first("BUFFER_TOKEN", f"{slug.upper()}_BUFFER_TOKEN", "STPI_BUFFER_TOKEN")
+        self.bsky_id = env_first("BSKY_ID", "BSKY_HANDLE", *cand("BSKY_ID"), *cand("BSKY_HANDLE"))
+        self.bsky_pw = env_first("BSKY_PASS", "BSKY_APP_PASSWORD", *cand("BSKY_PASS"), *cand("BSKY_APP_PASSWORD"))
+        self.mas_inst = env_first("MASTODON_INSTANCE", *cand("MASTODON_INSTANCE")).replace("https://", "").strip("/")
+        self.mas_tok = env_first("MASTODON_TOKEN", *cand("MASTODON_TOKEN"))
+        self.nostr_sk_raw = env_first("NOSTR_SK", "NOSTR_NSEC", *cand("NOSTR_SK"), *cand("NOSTR_NSEC"))
+        self.buffer_token = env_first("BUFFER_TOKEN", *cand("BUFFER_TOKEN"), "STPI_BUFFER_TOKEN")
         self._img_cache: dict[str, bytes] = {}
 
     def image_bytes(self, url: str) -> bytes:
