@@ -142,6 +142,27 @@ jobs:
           DESKOS_NOSTR_SK: ${{ secrets.DESKOS_NOSTR_SK }}
           DESKOS_BUFFER_TOKEN: ${{ secrets.DESKOS_BUFFER_TOKEN }}
           DESKOS_PIXELFED_TOKEN: ${{ secrets.DESKOS_PIXELFED_TOKEN }}
+          MA_BSKY_ID: ${{ secrets.MA_BSKY_ID }}
+          MA_BSKY_PASS: ${{ secrets.MA_BSKY_PASS }}
+          MA_BSKY_HANDLE: ${{ secrets.MA_BSKY_HANDLE }}
+          MA_BSKY_APP_PASSWORD: ${{ secrets.MA_BSKY_APP_PASSWORD }}
+          MA_MASTODON_INSTANCE: ${{ secrets.MA_MASTODON_INSTANCE }}
+          MA_MASTODON_TOKEN: ${{ secrets.MA_MASTODON_TOKEN }}
+          MA_NOSTR_NSEC: ${{ secrets.MA_NOSTR_NSEC }}
+          MA_NOSTR_SK: ${{ secrets.MA_NOSTR_SK }}
+          MA_BUFFER_TOKEN: ${{ secrets.MA_BUFFER_TOKEN }}
+          MA_PIXELFED_TOKEN: ${{ secrets.MA_PIXELFED_TOKEN }}
+          STPI_BSKY_ID: ${{ secrets.STPI_BSKY_ID }}
+          STPI_BSKY_PASS: ${{ secrets.STPI_BSKY_PASS }}
+          STPI_BSKY_HANDLE: ${{ secrets.STPI_BSKY_HANDLE }}
+          STPI_BSKY_APP_PASSWORD: ${{ secrets.STPI_BSKY_APP_PASSWORD }}
+          STPI_MASTODON_INSTANCE: ${{ secrets.STPI_MASTODON_INSTANCE }}
+          STPI_MASTODON_TOKEN: ${{ secrets.STPI_MASTODON_TOKEN }}
+          STPI_NOSTR_NSEC: ${{ secrets.STPI_NOSTR_NSEC }}
+          STPI_NOSTR_SK: ${{ secrets.STPI_NOSTR_SK }}
+          STPI_PIXELFED_TOKEN: ${{ secrets.STPI_PIXELFED_TOKEN }}
+          STPI_PINBOARD: ${{ secrets.STPI_PINBOARD }}
+          STPI_PINTEREST_BOARD: ${{ secrets.STPI_PINTEREST_BOARD }}
         run: |
           GO=""
           if [ "${{ vars.UNIFIED_GO }}" = "1" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then GO="--go"; fi
@@ -150,7 +171,7 @@ jobs:
         run: |
           git config user.name "unified-press[bot]"
           git config user.email "unified-press@users.noreply.github.com"
-          git add press/unified/journal.jsonl press/unified/state.json press/unified/bank.json press/unified/queue.json press/unified/cards 2>/dev/null || true
+          git add -A press/unified/ 2>/dev/null || true
           if git diff --cached --quiet; then echo "no state change"; exit 0; fi
           cp press/unified/journal.jsonl /tmp/j-local.jsonl
           cp press/unified/state.json /tmp/s-local.json
@@ -180,7 +201,7 @@ jobs:
           except Exception:
               pass
           PYEOF
-            git add press/unified/journal.jsonl press/unified/state.json press/unified/bank.json press/unified/queue.json press/unified/cards
+            git add -A press/unified/
             if git diff --cached --quiet; then echo "remote already current"; exit 0; fi
             git commit -m "unified-press: journal merge $(date -u +%FT%TZ)"
           done
