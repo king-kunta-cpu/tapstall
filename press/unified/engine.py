@@ -206,7 +206,10 @@ class Rails:
         self.mas_inst = env_first("MASTODON_INSTANCE", *cand("MASTODON_INSTANCE")).replace("https://", "").strip("/")
         self.mas_tok = env_first("MASTODON_TOKEN", *cand("MASTODON_TOKEN"))
         self.nostr_sk_raw = env_first("NOSTR_SK", "NOSTR_NSEC", *cand("NOSTR_SK"), *cand("NOSTR_NSEC"))
-        self.buffer_token = env_first("BUFFER_TOKEN", *cand("BUFFER_TOKEN"), "STPI_BUFFER_TOKEN")
+        self.buffer_token = env_first("BUFFER_TOKEN", *cand("BUFFER_TOKEN"),
+                                      *[f"{p}_BUFFER_TOKEN_A_CO" for p in prefixes],
+                                      *[f"{p}_BUFFER_KEY" for p in prefixes],
+                                      "STPI_BUFFER_TOKEN")
         self._img_cache: dict[str, bytes] = {}
 
     def image_bytes(self, url: str) -> bytes:
@@ -437,10 +440,35 @@ class Rails:
         return "failed", {}, "no relay accepted"
 
     # -- buffer (queue lane) ---------------------------------------------------
-    def buffer_create(self, item: dict):
+    def buffer_discover(self) -> dict:
+        """{service: channel_id} for connected channels on this token's Buffer
+        account (account -> organizations -> channels). Mirrors the legacy
+        autopilot discovery; {} on any failure."""
+        if not self.buffer_token:
+            return {}
+        st, orgs_resp = http_json("POST", "https://api.buffer.com/graphql",
+                                  {"query": "query { account { organizations { id } } }"},
+                                  {"Authorization": f"Bearer {self.buffer_token}"}, timeout=30)
+        orgs = (((orgs_resp.get("data") or {}).get("account") or {}).get("organizations") or []) \
+            if isinstance(orgs_resp, dict) else []
+        out: dict[str, str] = {}
+        for o in orgs[:3]:
+            if not o.get("id"):
+                continue
+            st, resp = http_json("POST", "https://api.buffer.com/graphql",
+                                 {"query": "query($input: ChannelsInput!) { channels(input: $input) { id service isDisconnected } }",
+                                  "variables": {"input": {"organizationId": o["id"]}}},
+                                 {"Authorization": f"Bearer {self.buffer_token}"}, timeout=30)
+            for c in ((resp.get("data") or {}).get("channels") or []) if isinstance(resp, dict) else []:
+                if c.get("isDisconnected"):
+                    continue
+                out.setdefault(str(c.get("service") or "").lower(), str(c["id"]))
+        return out
+
+    def buffer_create(self, item: dict, channels: dict | None = None):
         if not self.buffer_token:
             return "parked", {}, "BUFFER_TOKEN not set"
-        channels = self.cfg.get("buffer_channels", {})
+        channels = channels if channels is not None else self.cfg.get("buffer_channels", {})
         ch = item.get("channel")
         if ch not in channels:
             return "failed", {}, f"no buffer channel_id for {ch!r}"
@@ -549,6 +577,7 @@ class Runner:
         self.state = load_json(vdir / "state.json", {"press_pointer": 0})
         self.rails = Rails(cfg)
         self._card_cache: dict[str, bytes] = {}
+        self._new_card_files: set[str] = set()
 
     def save_state(self):
         if not self.dry:
@@ -639,7 +668,17 @@ class Runner:
         img.save(buf, format="PNG")
         data = buf.getvalue()
         self._card_cache[key] = data
+        if not self.dry:
+            fname = self.card_filename(text)
+            dest = self.vdir / "cards" / fname
+            if not dest.exists():
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(data)
+                self._new_card_files.add(fname)
         return data
+
+    def card_filename(self, text: str) -> str:
+        return f"{self.cfg.get('slug', 'venture')}-{sha(text)[:12]}.png"
 
     def resolve_image(self, url: str, text: str) -> bytes | None:
         """Hosted card URL wins; otherwise generate. None only if generation
@@ -734,17 +773,89 @@ class Runner:
         return {"posts": posts, "rotation": rotation, "start_index": 0}
 
     # -- queue (legacy Buffer slate) ---------------------------------------
+    def pinterest_board(self) -> str:
+        slug = self.cfg.get("slug", "")
+        prefixes = [str(p).upper() for p in (self.cfg.get("secret_prefixes") or [])]
+        if slug and slug.upper() not in prefixes:
+            prefixes = [slug.upper()] + prefixes
+        cands = ["PRESS_PINBOARD"]
+        for p in prefixes:
+            cands += [f"{p}_PINTEREST_BOARD", f"{p}_PINBOARD"]
+        return env_first(*cands) or str(self.cfg.get("pinterest_board", "") or "")
+
+    def ensure_buffer_channels(self) -> dict:
+        """cfg channels + state-cached discovery; discovers via Buffer API
+        when pinterest is still unknown and a token is present."""
+        ch = dict(self.cfg.get("buffer_channels") or {})
+        for k, v in (self.state.get("buffer_channels") or {}).items():
+            ch.setdefault(k, v)
+        if not ch.get("pinterest") and self.rails.buffer_token:
+            found = self.rails.buffer_discover()
+            if found:
+                self.state["buffer_channels"] = found
+                if not self.dry:
+                    self.save_state()
+                for k, v in found.items():
+                    ch.setdefault(k, v)
+                print(f"queue: Buffer channels discovered: {sorted(found)}")
+        return ch
+
+    def build_pin_slate(self, channels: dict) -> list[dict]:
+        """Default Buffer→Pinterest slate generated from the venture's bank.
+        Cards: hosted bank card wins; otherwise a generated card file in
+        press/unified/cards/ referenced via jsDelivr (committed by the
+        workflow; sends defer one run until the file is live)."""
+        board = self.pinterest_board()
+        if not board:
+            print("queue: no Pinterest board resolved (PRESS_PINBOARD / <P>_PINTEREST_BOARD / <P>_PINBOARD) — slate skipped")
+            return []
+        repo = self.cfg.get("repo", "")
+        bank = load_json(self.vdir / "bank.json", {})
+        posts = bank.get("posts", {})
+        rotation = bank.get("rotation", [])
+        if not posts or not rotation:
+            bank = self.autofill_bank()
+            posts, rotation = bank.get("posts", {}), bank.get("rotation", [])
+            if rotation and not self.dry:
+                save_json(self.vdir / "bank.json", bank)
+        items = []
+        for i, pid in enumerate(rotation[:12]):
+            post = posts.get(pid) or {}
+            text = post.get("text", "")
+            if not text:
+                continue
+            url = post.get("card", "")
+            if not url and repo:
+                self.make_card(text)
+                url = f"https://cdn.jsdelivr.net/gh/{repo}@main/press/unified/cards/{self.card_filename(text)}"
+            if not url:
+                continue
+            items.append({
+                "id": f"pin-{pid}", "channel": "pinterest", "text": text[:500],
+                "pin_title": text[:100], "board": board,
+                "link": post.get("link") or self.cfg.get("site_url", ""),
+                "image_url": url,
+                "due": (now() + timedelta(days=i + 1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            })
+        if items:
+            print(f"queue: default Pinterest slate generated ({len(items)} pins, board {board[:6]}…)")
+        return items
+
     def run_queue(self):
         qpath = self.vdir / self.cfg.get("queue_path", "queue.json")
         q = load_json(qpath, {})
         items = q.get("items", []) if isinstance(q, dict) else []
+        live = bool(self.cfg.get("queue_live", False))
+        channels = self.ensure_buffer_channels() if (live or items) else dict(self.cfg.get("buffer_channels") or {})
+        if not items and self.cfg.get("queue_autogen", True):
+            items = self.build_pin_slate(channels)
+            if items and not self.dry:
+                save_json(qpath, {"items": items})
         if not items:
             print("queue: empty/missing — skip")
             return
-        live = bool(self.cfg.get("queue_live", False))
         print(f"queue: {len(items)} items (live={live})")
         limits = self.cfg.get("buffer_limits", {"twitter": 280, "x": 280, "linkedin": 3000, "pinterest": 500})
-        channels = self.cfg.get("buffer_channels", {})
         bump = 0
         for it in items:
             iid = it.get("id", "?")
@@ -755,7 +866,7 @@ class Runner:
             if len(it.get("text", "")) > int(limits.get(ch, 500)):
                 problems.append("text over limit")
             if ch == "pinterest":
-                if not it.get("image"):
+                if not (it.get("image") or it.get("image_url")):
                     problems.append("pinterest requires image")
                 if not it.get("board"):
                     problems.append("pinterest requires board")
@@ -784,8 +895,14 @@ class Runner:
             if self.dry:
                 print(f"  [queue/buffer] {iid}: DRY-RUN would send to {ch} due {it['due']}")
                 continue
+            src_url = str(it.get("image_url") or it.get("image") or "")
+            if "/press/unified/cards/" in src_url and Path(src_url).name in self._new_card_files:
+                print(f"  [queue/buffer] {iid}: DEFER — generated card commits after this run")
+                self.journal.add({"event": "skip", "mode": "queue", "rail": "buffer",
+                                  "item": iid, "reason": "card awaiting commit"})
+                continue
             self.emit("queue", "buffer", iid, it.get("text", ""),
-                      lambda it=it: self.rails.buffer_create(it))
+                      lambda it=it: self.rails.buffer_create(it, channels))
 
     # -- engagement ----------------------------------------------------------
     def run_engage(self):
