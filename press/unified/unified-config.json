@@ -5,7 +5,7 @@
  "queue_live": false,
  "press_cadence_hours": 30,
  "engage_max_day": 6,
- "engage_min_gap_min": 90,
+ "engage_min_gap_min": 45,
  "pixelfed_instance": "pixelfed.social",
  "engage_card_url": "https://king-kunta-cpu.github.io/tapstall/brand/cards/till-tips.png",
  "facts": [
