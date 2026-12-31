@@ -6,7 +6,7 @@ name: unified-press
 
 on:
   schedule:
-    - cron: "23 * * * *"
+    - cron: "*/30 * * * *"
   workflow_dispatch:
     inputs:
       mode:
