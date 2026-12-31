@@ -16,9 +16,13 @@
   "nostr:reply:9ff72694549e4e90923abde14bceaa2152103fc7adb9a78852c467bcfefbb6a9": "2026-12-31T21:43:29Z",
   "bluesky:comment:at://did:plc:vmuduchkp5eyz6tiq5kn7uso/app.bsky.feed.post/3n3vx2btejc2y": "2026-12-31T21:43:31Z",
   "bluesky:comment:at://did:plc:4vlms2fz6bxmscu6qbddtgqc/app.bsky.feed.post/3myd6x2vmg72o": "2026-12-31T21:43:31Z",
-  "bluesky:comment:at://did:plc:2h3y2tw45rpa6bjexwen32p2/app.bsky.feed.post/3mxruagpmxk2k": "2026-12-31T21:43:32Z"
+  "bluesky:comment:at://did:plc:2h3y2tw45rpa6bjexwen32p2/app.bsky.feed.post/3mxruagpmxk2k": "2026-12-31T21:43:32Z",
+  "whop:whoppost:20261231": "2026-12-31T21:46:35Z"
  },
  "interact_attempts": {
   "whop:whoppost:20261231": 2
- }
+ },
+ "whop_own_posts": [
+  "post_1CiaY8HxNRJsrg4u5Zo1oK"
+ ]
 }
