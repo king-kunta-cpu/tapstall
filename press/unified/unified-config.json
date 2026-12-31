@@ -1,0 +1,17 @@
+{
+ "slug": "tapstall",
+ "press_enabled": true,
+ "engage_enabled": true,
+ "queue_live": false,
+ "press_cadence_hours": 30,
+ "engage_max_day": 6,
+ "engage_min_gap_min": 90,
+ "pixelfed_instance": "pixelfed.social",
+ "engage_card_url": "https://king-kunta-cpu.github.io/tapstall/brand/cards/till-tips.png",
+ "facts": [
+  "Tapstall is a WhatsApp order desk built for merchants global platforms do not serve well.",
+  "Orders, payments and follow-ups stay organised in one WhatsApp workflow.",
+  "Built for markets where buyers send screenshots and mobile money moves the money."
+ ],
+ "hashtags": []
+}
