@@ -602,6 +602,23 @@ class Runner:
         print(f"  [{mode}/{rail}] {item_id}: {verdict.upper()} {ref.get('url','') if ref else ''} {str(detail)[:120]}")
         return verdict
 
+    def rail_ready(self, rail: str) -> bool:
+        """True when the rail's secrets exist. Unready rails are skipped
+        silently (no journal row) — a missing Pixelfed token must never
+        spam 'parked' rows or gate the other rails."""
+        r = self.rails
+        if rail == "pixelfed":
+            return bool(r.px_token)
+        if rail == "bluesky":
+            return bool(r.bsky_id and r.bsky_pw)
+        if rail == "mastodon":
+            return bool(r.mas_inst and r.mas_tok)
+        if rail == "nostr":
+            return bool(r.nostr_sk_raw)
+        if rail == "buffer":
+            return bool(r.buffer_token)
+        return False
+
     # -- card generation (autonomous media) ----------------------------------
     @staticmethod
     def _card_font(bold: bool, size: int):
@@ -727,14 +744,22 @@ class Runner:
         img = self.resolve_image(card, text)
         print(f"press: item={post['id']} kind={post.get('kind')} pointer={idx}")
         results = []
-        results.append(self.emit("press", "pixelfed", post["id"], text,
-                                 lambda: self.rails.pixelfed(text, img)))
-        results.append(self.emit("press", "bluesky", post["id"], text,
-                                 lambda: self.rails.bluesky(text, img, link)))
-        results.append(self.emit("press", "mastodon", post["id"], text,
-                                 lambda: self.rails.mastodon(text, img)))
-        results.append(self.emit("press", "nostr", post["id"], text,
-                                 lambda: self.rails.nostr(text, card)))
+        for rail in ("pixelfed", "bluesky", "mastodon", "nostr"):
+            if not self.rail_ready(rail):
+                print(f"press: {rail} not configured — skip rail")
+                continue
+            if rail == "pixelfed":
+                results.append(self.emit("press", rail, post["id"], text,
+                                         lambda: self.rails.pixelfed(text, img)))
+            elif rail == "bluesky":
+                results.append(self.emit("press", rail, post["id"], text,
+                                         lambda: self.rails.bluesky(text, img, link)))
+            elif rail == "mastodon":
+                results.append(self.emit("press", rail, post["id"], text,
+                                         lambda: self.rails.mastodon(text, img)))
+            else:
+                results.append(self.emit("press", rail, post["id"], text,
+                                         lambda: self.rails.nostr(text, card)))
         if not self.dry and any(r in SPENT or r == "published" for r in results):
             self.state["press_pointer"] = idx + 1
             self.save_state()
@@ -857,6 +882,7 @@ class Runner:
         print(f"queue: {len(items)} items (live={live})")
         limits = self.cfg.get("buffer_limits", {"twitter": 280, "x": 280, "linkedin": 3000, "pinterest": 500})
         bump = 0
+        dirty = False
         for it in items:
             iid = it.get("id", "?")
             ch = it.get("channel", "")
@@ -872,16 +898,30 @@ class Runner:
                     problems.append("pinterest requires board")
             if problems:
                 print(f"  [queue/buffer] {iid}: QUARANTINE {'; '.join(problems)} (slate unaffected)")
-                if not self.dry:
+                if not self.dry and not it.get("quarantined"):
+                    it["quarantined"] = "; ".join(problems)
+                    dirty = True
                     self.journal.add({"event": "skip", "mode": "queue", "rail": "buffer",
                                       "item": iid, "reason": "; ".join(problems)})
                 continue
+            if it.get("sent"):
+                continue  # sent in an earlier run; never re-attempt
+            parked_until = str(it.get("parked_until", "") or "")
+            if parked_until:
+                try:
+                    pu = datetime.fromisoformat(parked_until.replace("Z", "+00:00"))
+                except Exception:
+                    pu = None
+                if pu and pu > now():
+                    continue  # failing item parked; attempt budget resets after park
+                it["parked_until"] = ""
+                it["attempts"] = 0
+                dirty = True
             due_raw = str(it.get("due", ""))
             try:
                 due = datetime.fromisoformat(due_raw.replace("Z", "+00:00"))
             except Exception:
                 due = now()
-            it = dict(it)
             if due <= now():
                 # stale policy: re-date per item, staggered — never poison slate
                 bump += 1
@@ -898,16 +938,40 @@ class Runner:
             src_url = str(it.get("image_url") or it.get("image") or "")
             if (not self.cfg.get("repo_public", True)) and "cdn.jsdelivr.net/gh/" in src_url:
                 print(f"  [queue/buffer] {iid}: SKIP — repo private, generated-card hosting unavailable")
-                self.journal.add({"event": "skip", "mode": "queue", "rail": "buffer",
-                                  "item": iid, "reason": "repo private: card hosting unavailable"})
+                if not it.get("quarantined"):
+                    it["quarantined"] = "repo private: card hosting unavailable"
+                    dirty = True
+                    self.journal.add({"event": "skip", "mode": "queue", "rail": "buffer",
+                                      "item": iid, "reason": "repo private: card hosting unavailable"})
                 continue
             if "/press/unified/cards/" in src_url and Path(src_url).name in self._new_card_files:
                 print(f"  [queue/buffer] {iid}: DEFER — generated card commits after this run")
                 self.journal.add({"event": "skip", "mode": "queue", "rail": "buffer",
                                   "item": iid, "reason": "card awaiting commit"})
                 continue
-            self.emit("queue", "buffer", iid, it.get("text", ""),
-                      lambda it=it: self.rails.buffer_create(it, channels))
+            verdict = self.emit("queue", "buffer", iid, it.get("text", ""),
+                                lambda it=it: self.rails.buffer_create(it, channels))
+            if verdict in ("published", "skip"):
+                # 'skip' = hash already spent in an earlier run — mark it sent
+                it["sent"] = True
+                it.pop("parked_until", None)
+                dirty = True
+            elif verdict in ("failed", "pending_verify", "parked"):
+                it["attempts"] = int(it.get("attempts", 0) or 0) + 1
+                lr = self.journal.last_result(mode="queue", rail="buffer", item=iid)
+                it["last_error"] = str(lr.get("detail", ""))[:200]
+                if it["attempts"] >= 3 or verdict == "pending_verify":
+                    # Stop the retry hammering (Buffer rate + journal spam):
+                    # park 24h, then a fresh 3-attempt budget.
+                    it["parked_until"] = (now() + timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    it["attempts"] = 0
+                dirty = True
+        if not self.dry and dirty:
+            if isinstance(q, dict):
+                q["items"] = items
+            else:
+                q = {"items": items}
+            save_json(qpath, q)
 
     # -- engagement ----------------------------------------------------------
     def run_engage(self):
@@ -917,13 +981,19 @@ class Runner:
         facts = self.cfg.get("facts", [])
         max_day = int(self.cfg.get("engage_max_day", 6))
         gap_min = int(self.cfg.get("engage_min_gap_min", 90))
-        done_today = self.journal.today_count("engage")
+        today = now().strftime("%Y-%m-%d")
+        # Daily cap counts ACTIONS (distinct items), not rail-rows: one
+        # action legitimately journals one result row per ready rail.
+        done_today = len({r.get("item") for r in self.journal.rows
+                          if r.get("event") == "result" and r.get("mode") == "engage"
+                          and r.get("status") in SPENT
+                          and str(r.get("ts", ""))[:10] == today})
         if done_today >= max_day:
             print(f"engage: daily cap {max_day} reached")
             return
         last = self.journal.last_ts("engage")
         if last and (now() - last).total_seconds() < gap_min * 60:
-            print("engage: spacing gate (<90min since last)")
+            print(f"engage: spacing gate (<{gap_min}min since last)")
             return
         cycle = ["post", "self_reply", "post", "reply", "post", "greet"]
         action = cycle[done_today % len(cycle)]
@@ -940,6 +1010,9 @@ class Runner:
         iid = f"{action}-{int(time.time())}"
         # post / self-reply on every secret-enabled rail
         for rail in ("pixelfed", "bluesky", "mastodon", "nostr"):
+            if not self.rail_ready(rail):
+                print(f"  [engage/{rail}] not configured — skip rail")
+                continue
             last_ref = self.journal.last_result(mode="engage", rail=rail) or \
                        self.journal.last_result(mode="press", rail=rail)
             ref = (last_ref.get("ref") or {}) if last_ref else {}
