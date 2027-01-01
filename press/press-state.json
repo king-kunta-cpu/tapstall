@@ -12,9 +12,10 @@
   "launch",
   "promo-week",
   "repeat",
-  "delivery-window"
+  "delivery-window",
+  "stock-count"
  ],
- "last_at": "2026-12-30T23:58:44.512811Z",
+ "last_at": "2027-01-01T11:47:09.074652Z",
  "log": [
   {
    "id": "till-tips",
@@ -79,6 +80,11 @@
   {
    "id": "delivery-window",
    "at": "2026-12-30T23:58:44.512811Z",
+   "rails": 3
+  },
+  {
+   "id": "stock-count",
+   "at": "2027-01-01T11:47:09.074652Z",
    "rails": 3
   }
  ]
