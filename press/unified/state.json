@@ -38,7 +38,9 @@
   "bluesky:comment:at://did:plc:wgxfrotpwegr7tlythl45q45/app.bsky.feed.post/3mfqvpfri5k2i": "2027-01-02T00:00:59Z",
   "mastodon:comment:117888011510373510": "2027-01-02T00:01:01Z",
   "mastodon:comment:117886637872134208": "2027-01-02T00:01:03Z",
-  "whop:whoppost:20270102": "2027-01-02T00:01:18Z"
+  "whop:whoppost:20270102": "2027-01-02T00:01:18Z",
+  "bluesky:reply:at://did:plc:4vlms2fz6bxmscu6qbddtgqc/app.bsky.feed.post/3n63rsdd47r2r": "2027-01-02T06:57:18Z",
+  "mastodon:reply:117889408405537901": "2027-01-02T06:57:20Z"
  },
  "interact_attempts": {
   "whop:whoppost:20261231": 2
